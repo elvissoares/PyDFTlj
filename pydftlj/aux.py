@@ -1,9 +1,11 @@
 import numpy as np
+import torch
 from torch import where, exp, sin, cos, sinc, log
+from scipy.special import sici
 # Author: Elvis do A. Soares
 # Github: @elvissoares
 # Date: 2022-05-05
-# Update: 2024-09-24
+# Update: 2026-12-01
 
 def lj_potential(r,sigma,epsilon,rcut,shift_cutoff=False):
     if shift_cutoff:
@@ -62,6 +64,69 @@ def dphi3dnfunc(eta,model='WBI'):
     elif model == 'WBII' or model == 'aWBII':
         return where(eta<=1e-8,(7/3-eta/2+eta**2/10)/(36*np.pi*(1-eta)**3),(2*eta-5*eta**2+6*eta**3-eta**4 + 2*(1-eta)**3*log(1-eta))/(36*np.pi*eta**3*(1-eta)**3))
 
+
+def uattFT_quadrature(K, sigma, epsilon, cutoff=None, shift_cutoff=False, h=0.01, rtail=10.0, block=4096):
+    """Fourier transform of the attractive LJ potential (BH split at sigma) by radial quadrature.
+
+    u_att(r) = 0                         for r < sigma
+             = u_LJ(r) - s*u_LJ(rc)      for sigma < r < rc   (s = 1 if shift_cutoff else 0)
+             = 0                         for r > rc
+    With cutoff=None the full LJ potential is used: quadrature up to rtail*sigma
+    plus the analytic transform of the -4*eps*(sigma/r)^6 tail beyond it.
+
+    K: tensor with |k| on the grid. Returns a real tensor with the shape, dtype and device of K.
+    The k = 0 value is analytic. No Lanczos factor should be applied to the result.
+    """
+    pi = np.pi
+
+    # distinct values of q = k*sigma, in double precision
+    q_all = K.detach().cpu().numpy().astype(np.float64).ravel()*sigma
+    q, inverse = np.unique(q_all, return_inverse=True)
+    inverse = inverse.reshape(-1)
+
+    # upper limit of the quadrature and shift (reduced units, x = r/sigma)
+    if cutoff is None:
+        xmax, uc = float(rtail), 0.0
+    else:
+        xmax = float(cutoff)/sigma
+        uc = 4.0*(xmax**-12 - xmax**-6) if shift_cutoff else 0.0
+
+    # composite 4-point Gauss-Legendre rule on [1, xmax] with panels of width ~h
+    npanels = max(1, int(np.ceil((xmax - 1.0)/h - 1e-9)))
+    edges = np.linspace(1.0, xmax, npanels + 1)
+    t, w = np.polynomial.legendre.leggauss(4)
+    half = 0.5*(edges[1:] - edges[:-1])
+    mid = 0.5*(edges[1:] + edges[:-1])
+    x = (mid[:, None] + half[:, None]*t[None, :]).ravel()
+    wx = (half[:, None]*w[None, :]).ravel()
+    f = wx*(4.0*(x**-12 - x**-6) - uc)*x            # w_i u(x_i) x_i
+
+    # u(q) = (4 pi/q) sum_i w_i u(x_i) x_i sin(q x_i), in blocks of q
+    zero = (q == 0.0)
+    qp = q[~zero]
+    res = np.empty_like(qp)
+    for i in range(0, qp.size, block):
+        qb = qp[i:i+block]
+        res[i:i+block] = 4.0*pi/qb*(np.sin(np.outer(qb, x)) @ f)
+
+    if cutoff is None:
+        # analytic transform of -4 x^-6 for x > R (repeated integration by parts)
+        R = xmax
+        s, c = np.sin(qp*R), np.cos(qp*R)
+        Si = sici(qp*R)[0]
+        I5 = (s/(4*R**4) + qp*c/(12*R**3) - qp**2*s/(24*R**2)
+              - qp**3*c/(24*R) + qp**4/24*(0.5*pi - Si))
+        res += -16.0*pi/qp*I5
+        u0 = -32.0*pi/9.0
+    else:
+        u0 = 4.0*pi*(4.0*((1 - xmax**-9)/9 - (1 - xmax**-3)/3) - uc*(xmax**3 - 1)/3)
+
+    out = np.empty_like(q)
+    out[~zero] = res
+    out[zero] = u0                                   # exact zeroth moment
+
+    out = (epsilon*sigma**3)*out[inverse].reshape(tuple(K.shape))
+    return torch.from_numpy(out).to(device=K.device, dtype=K.dtype)
 
 " The Two Yukawa representation of LJ potential"
 

@@ -1,8 +1,7 @@
 import numpy as np
 from numpy import pi, log, round, meshgrid
-import timeit
 from .eos import HSEOS, LJEOS, BHdiameter
-from .aux import w3FT, w2FT,phi1func,dphi1dnfunc,phi2func,dphi2dnfunc, phi3func, dphi3dnfunc, lj3dFT, lj_potential
+from .aux import w3FT, w2FT,phi1func,dphi1dnfunc,phi2func,dphi2dnfunc, phi3func, dphi3dnfunc, lj3dFT, uattFT_quadrature, lj_potential
 from .optimizer import Optimizer
 import torch
 import pandas as pd
@@ -10,7 +9,7 @@ import pandas as pd
 # Author: Elvis do A. Soares
 # Github: @elvissoares
 # Date: 2023-04-27
-# Updated: 2026-09-25
+# Updated: 2026-12-01
 
 # from CODATA: https://www.codata.org/values
 kB = 1.380649e-23 # J/K
@@ -36,13 +35,43 @@ amu=1.66053906892e-27 # atomic mass unit (u)
 "            = WBII+WDA (WBI + Weighted Density Approximation using MBWR EoS) "
 "            = WBII+MMFA (WBI + Modified Mean Field Approximation ) "
 
+" The Fourier transform of the attractive potential is selected by: "
+" kernel = quadrature (radial quadrature of the LJ potential split at sigma; default) "
+"        = yukawa (analytical two-Yukawa map of the LJ potential) "
+" The MFA functional uses the WCA split and always takes the two-Yukawa map. "
+
+" The Lanczos sigma factor on the weight functions is selected by: "
+" lanczos = True (default; damps Gibbs oscillations near walls and solids, with an error of order delta^2) "
+"         = False (recommended for free interfaces: planar vapor-liquid interface, bubbles and droplets) "
+" The quadrature kernel of the attractive potential never carries the Lanczos factor. "
+
+" The floating-point precision of all fields is selected by: "
+" precision = single (float32/complex64; default, half the memory) "
+"           = double (float64/complex128; needed for tight tolerances and interfacial properties) "
+" Bulk properties (mu, f, p) are always evaluated in double precision. "
+
 class DFT():
-    def __init__(self,functional='WBI+MMFA',padding=False,device='cuda'):
-        # if device is not available, fallback to CPU
-        if not torch.cuda.is_available() and device == 'cuda':
-            self.device = torch.device('cpu')
+    def __init__(self,functional='WBI+MMFA',padding=False,device='cuda', verbose=True, kernel='quadrature', precision='single', lanczos=True):
+        if device is None:
+            device = 'cuda' if torch.cuda.is_available() else 'cpu'
+        elif str(device).startswith('cuda') and not torch.cuda.is_available():
+            print(f"Device '{device}' requested but CUDA is not available: using CPU.")
+            device = 'cpu'
+        self.device = torch.device(device)
+
+        # Global floating-point precision of grids and fields
+        if precision in ('single','float32'):
+            self.precision = 'single'
+            self.dtype, self.cdtype, self.npdtype = torch.float32, torch.complex64, np.float32
+        elif precision in ('double','float64'):
+            self.precision = 'double'
+            self.dtype, self.cdtype, self.npdtype = torch.float64, torch.complex128, np.float64
         else:
-            self.device = torch.device(device)
+            raise ValueError(f"Unknown precision '{precision}'. Available: single, double")
+
+        # Lanczos sigma factor on the weight functions (FMT, WDA and the two-Yukawa kernel)
+        self.lanczos = bool(lanczos)
+
         self.functional = functional
         self.padding = padding
         if '+' in self.functional:
@@ -53,16 +82,73 @@ class DFT():
             self.fmtfunctional = self.functional
             self.ljfunctional = None
 
+        # Fourier transform of the attractive potential
+        if kernel not in ('quadrature','yukawa'):
+            raise ValueError(f"Unknown kernel '{kernel}'. Available kernels: quadrature, yukawa")
+        self.kernel = kernel   # as requested by the user
+        self.rtail = 10.0      # in units of sigma: beyond it the full LJ potential is transformed analytically (quadrature kernel)
+        if self.ljfunctional == 'MFA':
+            self.uatt_kernel = 'yukawa'   # WCA split only exists in the two-Yukawa map
+        elif self.ljfunctional == 'MMFA':
+            self.uatt_kernel = self.kernel
+        else:
+            self.uatt_kernel = None       # no mean-field term
+            
+        self.verbose = verbose
+        if self.verbose:
+            self._print_header()
+
+    # Print only when verbose=True (warnings use print directly and are always shown)
+    def _log(self, *args, **kwargs):
+        if self.verbose:
+            print(*args, **kwargs)
+
+    def _print_header(self):
+        fmt_names = {'RF': 'Rosenfeld', 'WBI': 'White Bear I', 'WBII': 'White Bear II',
+                    'aRF': 'antisymmetrized Rosenfeld', 'aWBI': 'antisymmetrized White Bear I',
+                    'aWBII': 'antisymmetrized White Bear II'}
+        lj_names = {'MFA': 'Mean-Field Approximation (WCA split)',
+                    'WDA': 'Weighted Density Approximation (MBWR EoS)',
+                    'MMFA': 'Modified Mean-Field Approximation (BH split + WDA correlation)'}
+
+        print('============== PyDFTlj: cDFT for LJ fluids in 3D ==============')
+        print(f"Functional    : {self.functional}")
+        print(f"  Hard-sphere : {self.fmtfunctional} ({fmt_names.get(self.fmtfunctional, 'unknown')})")
+        if self.ljfunctional is not None:
+            print(f"  Attractive  : {self.ljfunctional} ({lj_names.get(self.ljfunctional, 'unknown')})")
+            if self.ljfunctional == 'WDA':
+                print(f"  psi (WDA)   : {self.psi}")
+            if self.uatt_kernel == 'quadrature':
+                print("  u_att kernel: quadrature (radial Gauss-Legendre transform of the LJ potential, BH split)")
+            elif self.uatt_kernel == 'yukawa':
+                note = " [MFA always uses it: WCA split]" if (self.ljfunctional == 'MFA' and self.kernel != 'yukawa') else ""
+                print("  u_att kernel: yukawa (two-Yukawa map of the LJ potential)" + note)
+        else:
+            print("  Attractive  : none (pure hard spheres)")
+        print(f"Padding       : {self.padding}")
+        print("Lanczos factor: " + ("on (weight functions smoothed; error of order delta^2)" if self.lanczos else "off (recommended for free interfaces)"))
+        print(f"Device        : {self.device}", end='')
+        if self.device.type == 'cuda':
+            idx = self.device.index if self.device.index is not None else torch.cuda.current_device()
+            mem = torch.cuda.get_device_properties(idx).total_memory/1024**3
+            print(f" ({torch.cuda.get_device_name(idx)}, {mem:.1f} GB)")
+        else:
+            print(f" ({torch.get_num_threads()} threads)")
+        print(f"Precision     : {self.precision} ({str(self.dtype).replace('torch.','')} / {str(self.cdtype).replace('torch.','')})")
+        print(f"PyTorch       : {torch.__version__}")
+        print("Units         : lengths in the unit used for sigma, energies in the unit used for epsilon (kT in the same unit)")
+        print('================================================================')
+
     # Method to Set the Number of GridPoints
     def set_number_of_gridpoints(self,number_gridpoints=None):
         self.number_gridpoints = number_gridpoints
-        self.Ngrid = np.zeros(3,dtype=np.int16)
+        self.Ngrid = np.zeros(3,dtype=int)
         self.Ngrid[:] = self.number_gridpoints
     
     # Method to Set the Gridsize
     def set_gridsize(self,gridsize=None):
         self.gridsize = gridsize
-        self.delta = np.zeros(3,dtype=np.float32)
+        self.delta = np.zeros(3,dtype=self.npdtype)
         self.delta[:] = self.gridsize
 
     # Method to Set the Fluid Properties by user
@@ -73,20 +159,41 @@ class DFT():
         self.rcut = cut_off
         self.shift_cutoff = shift_cutoff
         self.D = D
+
+        self._log('--- Fluid properties ---')
+        self._log(f"sigma         : {self.sigma}")
+        self._log(f"epsilon       : {self.epsilon}")
+        self._log(f"mass          : {self.mff}")
+        if self.rcut is None:
+            self._log("cut-off       : none (full Lennard-Jones range)")
+        else:
+            self._log(f"cut-off       : {self.rcut}" + (" (truncated and shifted)" if self.shift_cutoff else " (truncated, not shifted)"))
+        if self.ljfunctional is None:
+            self._log("Note          : pure hard-sphere functional, epsilon and cut-off are not used by the fluid-fluid term")
+    
     
     # Method to Set the Box of Geometry by user
     def set_geometry(self,lengths=1.0,angles=(90,90,90),xmin=None, xmax = None, ymin = None, ymax=None,zmin=None,zmax=None):
 
-        self.angles = np.array(angles,dtype=np.float32)
+        self.angles = np.array(angles,dtype=self.npdtype)
+
+        # grid spacing from the number of gridpoints when set_gridsize was not called
+        if not hasattr(self, 'delta'):
+            if not hasattr(self, 'Ngrid'):
+                raise ValueError("Call set_gridsize or set_number_of_gridpoints before set_geometry.")
+            L = np.atleast_1d(np.array(lengths, dtype=float))
+            self.delta = np.zeros(3,dtype=self.npdtype)
+            self.delta[:L.size] = L/np.array(self.Ngrid, dtype=float)[:L.size]
+            self.delta[L.size:] = self.delta[0]   # directions without extension: one gridpoint
 
         # test if box_dimensions is a tuple or list or float
         if isinstance(lengths, (tuple, list)):
             if len(lengths) == 2:
-                self.Lbox = np.array([lengths[0],lengths[1],self.delta[2]],dtype=np.float32)
+                self.Lbox = np.array([lengths[0],lengths[1],self.delta[2]],dtype=self.npdtype)
             else:
-                self.Lbox = np.array(lengths,dtype=np.float32)
+                self.Lbox = np.array(lengths,dtype=self.npdtype)
         else:
-            self.Lbox = np.array([lengths,self.delta[1],self.delta[2]],dtype=np.float32)
+            self.Lbox = np.array([lengths,self.delta[1],self.delta[2]],dtype=self.npdtype)
 
         if xmin is None: self.xmin = 0.0
         else: self.xmin = xmin
@@ -100,7 +207,7 @@ class DFT():
         else: self.zmin = zmin
         if zmax is None: self.zmax = self.Lbox[2]
         else: self.zmax = zmax
-        self._from_ase = True
+        self._from_ase = False
         self.Volbox = self.Lbox[0]*self.Lbox[1]*self.Lbox[2]
 
         self._define_geometry()
@@ -130,28 +237,41 @@ class DFT():
         if zmax is None: self.zmax = self.Lbox[2]
         else: self.zmax = zmax
         self._from_ase = True
+
+        # grid spacing from the number of gridpoints when set_gridsize was not called
+        if not hasattr(self, 'delta'):
+            if not hasattr(self, 'Ngrid'):
+                raise ValueError("Call set_gridsize or set_number_of_gridpoints before set_geometry_from_ase.")
+            self.delta = np.zeros(3,dtype=self.npdtype)
+            self.delta[:] = np.array(self.Lbox, dtype=float)/np.array(self.Ngrid, dtype=float)
         
-        print(f"Geometry defined from ASE atoms object:") 
-        print(f"Lx={self.Lbox[0]:.2f} A, Ly={self.Lbox[1]:.2f} A, Lz={self.Lbox[2]:.2f} A")
-        print(f"Unit cell Volume = {self.Volbox:.2f} A³")
-        print(f"Solid Mass = {self.mss:.2f} u")
-        print(f"Solid Mass Density = {self.rhos:.4f} u/A³")
+        self._log('--- Geometry from ASE atoms object ---')
+        self._log(f"Formula       : {atoms.get_chemical_formula()} ({len(atoms)} atoms)")
+        self._log(f"Cell lengths  : Lx={self.Lbox[0]:.2f}, Ly={self.Lbox[1]:.2f}, Lz={self.Lbox[2]:.2f}")
+        self._log(f"Cell angles   : {self.angles[0]:.2f}, {self.angles[1]:.2f}, {self.angles[2]:.2f}")
+        self._log(f"Cell volume   : {self.Volbox:.2f}")
+        self._log(f"Solid mass    : {self.mss:.2f} u")
+        self._log(f"Solid density : {self.rhos:.4f} u/volume")
 
         self._define_geometry()
 
     def _define_geometry(self):
-        self.padding_length = np.zeros(3,dtype=np.float32)
+        self.padding_length = np.zeros(3,dtype=self.npdtype)
         # If padding is necessary
         if self.padding: 
-            if self.ljfunctional == 'MMFA': self.padding_length[:] = 2*self.rcut
+            if self.ljfunctional == 'MMFA': self.padding_length[:] = 2*(self.rcut if self.rcut is not None else self.rtail*self.sigma)
             elif self.ljfunctional == 'WDA': self.padding_length[:] = 2*self.psi*self.sigma
             else: self.padding_length[:] = self.sigma
 
         self.Lgrid = (self.xmax-self.xmin + self.padding_length[0],self.ymax-self.ymin+ self.padding_length[1],self.zmax-self.zmin+ self.padding_length[2])
 
-        self.x = np.arange(self.xmin,self.xmax,self.delta[0]) - 0.5*self.padding_length[0]
-        self.y = np.arange(self.ymin,self.ymax,self.delta[1]) - 0.5*self.padding_length[1]
-        self.z = np.arange(self.zmin,self.zmax,self.delta[2]) - 0.5*self.padding_length[2]
+        # number of points from the rounded ratio: np.arange with a float step may return one point more or less
+        nx = max(1, int(round(float(self.xmax-self.xmin)/float(self.delta[0]))))
+        ny = max(1, int(round(float(self.ymax-self.ymin)/float(self.delta[1]))))
+        nz = max(1, int(round(float(self.zmax-self.zmin)/float(self.delta[2]))))
+        self.x = self.xmin + float(self.delta[0])*np.arange(nx) - 0.5*self.padding_length[0]
+        self.y = self.ymin + float(self.delta[1])*np.arange(ny) - 0.5*self.padding_length[1]
+        self.z = self.zmin + float(self.delta[2])*np.arange(nz) - 0.5*self.padding_length[2]
 
         self.X,self.Y,self.Z = meshgrid(self.x,self.y,self.z,indexing ='ij')
         self.dV = self.delta[0]*self.delta[1]*self.delta[2]
@@ -160,10 +280,10 @@ class DFT():
         self.Ngrid = (self.x.size,self.y.size,self.z.size) # re-define the number of gridpoints
         
         # Define the Geometry 
-        kx = torch.fft.fftfreq(self.Ngrid[0], d=self.delta[0])*2*pi
-        ky = torch.fft.fftfreq(self.Ngrid[1], d=self.delta[1])*2*pi
-        kz = torch.fft.fftfreq(self.Ngrid[2], d=self.delta[2])*2*pi
-        self.kcut = 2*pi*torch.tensor(1.0/self.delta,dtype=torch.float32, device=self.device)
+        kx = torch.fft.fftfreq(self.Ngrid[0], d=float(self.delta[0]), dtype=self.dtype)*2*pi
+        ky = torch.fft.fftfreq(self.Ngrid[1], d=float(self.delta[1]), dtype=self.dtype)*2*pi
+        kz = torch.fft.fftfreq(self.Ngrid[2], d=float(self.delta[2]), dtype=self.dtype)*2*pi
+        self.kcut = pi*torch.tensor(1.0/self.delta, dtype=self.dtype, device=self.device) # Nyquist wavenumber
 
         self.Kx,self.Ky,self.Kz = torch.meshgrid(kx,ky,kz,indexing ='ij')
         self.K = torch.stack((self.Kx,self.Ky,self.Kz)).to(self.device)
@@ -175,19 +295,34 @@ class DFT():
         self.fftv = lambda x: torch.fft.fftn(x,dim=(1,2,3))
         self.ifftv = lambda x: torch.fft.ifftn(x,dim=(1,2,3))
 
-        self.sigmaLancsoz = torch.sinc(self.K[0]/self.kcut[0])*torch.sinc(self.K[1]/self.kcut[1])*torch.sinc(self.K[2]/self.kcut[2])
+        if self.lanczos:
+            self.sigmaLancsoz = torch.sinc(self.K[0]/self.kcut[0])*torch.sinc(self.K[1]/self.kcut[1])*torch.sinc(self.K[2]/self.kcut[2])
+        else:
+            self.sigmaLancsoz = torch.ones_like(self.Knorm)
 
-        print('Grid defined!')
+        #defining the tensor to external potential 
+        self.Vext_raw = torch.zeros(tuple(self.Ngrid),dtype=self.dtype, device=self.device)
+        self.Vext = torch.zeros_like(self.Vext_raw, device=self.device)
+
+        npoints = int(self.Ngrid[0])*int(self.Ngrid[1])*int(self.Ngrid[2])
+        self._log('--- Grid ---')
         if self.padding:
-            print('Padding = ', self.padding)
-            print('Padding length =', self.padding_length, ' A')
-        print('Lgrid =', self.Lgrid, ' A')
-        print('X-axis = [', self.xmin, ',', self.xmax, '] A')
-        print('Y-axis = [', self.ymin, ',', self.ymax, '] A')
-        print('Z-axis = [', self.zmin, ',', self.zmax, '] A')
-        print('Number of gridpoints =', self.Ngrid)
-        print('delta = ', self.delta, ' A')
-        print('Vol =',self.Vol, ' A³')
+            self._log(f"Padding length: {self.padding_length}")
+        self._log(f"Lgrid         : ({self.Lgrid[0]:.4f}, {self.Lgrid[1]:.4f}, {self.Lgrid[2]:.4f})")
+        self._log(f"X-axis        : [{self.xmin}, {self.xmax}]")
+        self._log(f"Y-axis        : [{self.ymin}, {self.ymax}]")
+        self._log(f"Z-axis        : [{self.zmin}, {self.zmax}]")
+        self._log(f"Gridpoints    : {tuple(int(n) for n in self.Ngrid)} = {npoints:.3e} points")
+        self._log(f"delta         : ({self.delta[0]:.4f}, {self.delta[1]:.4f}, {self.delta[2]:.4f})")
+        self._log(f"Volume        : {self.Vol:.4f}")
+        self._log(f"k Nyquist     : ({float(self.kcut[0]):.3f}, {float(self.kcut[1]):.3f}, {float(self.kcut[2]):.3f})" + ("  [Lanczos factor vanishes here]" if self.lanczos else ""))
+        self._log(f"Memory        : {npoints*self.Vext_raw.element_size()/1024**2:.1f} MB per real field, {2*npoints*self.Vext_raw.element_size()/1024**2:.1f} MB per complex field ({self.precision} precision)")
+        if hasattr(self, 'sigma'):
+            self._log(f"Resolution    : {self.sigma/float(max(self.delta)):.1f} gridpoints per sigma (coarsest direction)")
+        extents = (self.xmax-self.xmin, self.ymax-self.ymin, self.zmax-self.zmin)
+        for name, L, d, n in zip('xyz', extents, self.delta, self.Ngrid):
+            if abs(n*d - L) > 1e-3*d:
+                print(f"Warning: {name}-axis has {n} points x delta = {n*d:.5f}, different from the axis length {L:.5f}.")
 
     def _create_system(self):
 
@@ -196,20 +331,24 @@ class DFT():
             # calculationg the helium fraction in the pore volume
             self.Vpore = np.exp(-self.beta*self.Vext_helium).sum()*self.dV
             self.helium_fraction = self.Vpore/self.Volbox
+            self._log(f"Pore volume (He pycnometry): {self.Vpore:.3f}")
+            self._log(f"Helium void fraction       : {self.helium_fraction:.4f}")
 
         # defining the allowed regions
-        self.allowed = (self.beta*self.Vext<36.8)
-        self.Vext[~self.allowed] = 36.8*self.kT
+        self._update_allowed()
 
         #  Defining the Equation of States
         self.hseos = HSEOS(sigma=self.d,model=self.fmtfunctional)
         self.ljeos = LJEOS(sigma=self.sigma,epsilon=self.epsilon)
 
         # creating arrays
-        self.rho = torch.zeros(tuple(self.Ngrid),dtype=torch.float32, device=self.device)
+        self.rho = torch.zeros(tuple(self.Ngrid),dtype=self.dtype, device=self.device)
         self.lnrho = torch.zeros_like(self.rho, device=self.device)
 
-        self.rho_hat = torch.zeros(tuple(self.Ngrid),dtype=torch.complex64, device=self.device)
+        # margin below 1 scaled with the machine epsilon of the chosen precision (1.0-1e-16 is exactly 1.0 in float32)
+        self.eps = 100*torch.finfo(self.rho.dtype).eps
+
+        self.rho_hat = torch.zeros(tuple(self.Ngrid),dtype=self.cdtype, device=self.device)
 
         self.rhobar = torch.zeros_like(self.rho, device=self.device)
         self.mu_hat = torch.empty_like(self.rho_hat, device=self.device)
@@ -223,13 +362,13 @@ class DFT():
         self.n1 = torch.empty_like(self.rho, device=self.device)
         self.n3 = torch.empty_like(self.rho, device=self.device)
         self.n2 = torch.empty_like(self.rho, device=self.device)
-        self.n2vec = torch.empty((3,)+tuple(self.Ngrid),dtype=torch.float32, device=self.device)
+        self.n2vec = torch.empty((3,)+tuple(self.Ngrid),dtype=self.dtype, device=self.device)
         self.n1vec = torch.empty_like(self.n2vec, device=self.device)
 
         # Defining the weight functions
         self.w3_hat = w3FT(self.Knorm,sigma=self.d)*self.sigmaLancsoz
         self.w2_hat = w2FT(self.Knorm,sigma=self.d)*self.sigmaLancsoz
-        self.w2vec_hat = torch.zeros((3,)+tuple(self.Ngrid),dtype=torch.complex64, device=self.device)
+        self.w2vec_hat = torch.zeros((3,)+tuple(self.Ngrid),dtype=self.cdtype, device=self.device)
         self.w2vec_hat = self.K*(-1.0j*self.w3_hat)
 
         if self.ljfunctional == 'MFA':
@@ -239,25 +378,75 @@ class DFT():
         elif self.ljfunctional == 'WDA':
             self.w_hat = w3FT(self.Knorm,sigma=2*self.psi*self.d)*self.sigmaLancsoz/(pi*(2*self.psi*self.d)**3/6)
         elif self.ljfunctional == 'MMFA':
-            self.ulj_hat = lj3dFT(self.Knorm,self.sigma,self.epsilon,cutoff=self.rcut,shift_cutoff=self.shift_cutoff,model='BH')*self.sigmaLancsoz # to avoid Gibbs phenomenum
+            if self.uatt_kernel == 'quadrature':
+                # exact k=0 value and no Lanczos factor; the kernel does not depend on temperature,
+                # so it is computed once and reused while fluid, grid and precision are unchanged
+                key = (self.sigma, self.epsilon, self.rcut, self.shift_cutoff, self.rtail,
+                       tuple(int(n) for n in self.Ngrid), tuple(float(d) for d in self.delta), self.precision, str(self.device))
+                if getattr(self, '_ulj_hat_key', None) != key:
+                    self._ulj_hat_cache = uattFT_quadrature(self.Knorm,self.sigma,self.epsilon,cutoff=self.rcut,shift_cutoff=self.shift_cutoff,rtail=self.rtail)
+                    self._ulj_hat_key = key
+                self.ulj_hat = self._ulj_hat_cache
+            else:
+                self.ulj_hat = lj3dFT(self.Knorm,self.sigma,self.epsilon,cutoff=self.rcut,shift_cutoff=self.shift_cutoff,model='BH')*self.sigmaLancsoz # to avoid Gibbs phenomenum
             self.amft = self.ulj_hat[0,0,0]
             self.uint = torch.zeros_like(self.rho)
             self.w_hat = w3FT(self.Knorm,sigma=2*self.d)*self.sigmaLancsoz/(pi*(2*self.d)**3/6)
+
+        self._print_system_information()
+
+    def _print_system_information(self):
+        if not self.verbose: return
+        nallowed = int(self.allowed.sum())
+        ntotal = self.allowed.numel()
+        print('--- System at this temperature ---')
+        print(f"kT            : {self.kT}")
+        if self.ljfunctional is not None:
+            print(f"kT/epsilon    : {self.kT/self.epsilon:.4f}")
+            print(f"HS diameter d : {self.d:.6f} (Barker-Henderson; d/sigma = {self.d/self.sigma:.6f})")
+        else:
+            print(f"HS diameter d : {self.d} (= sigma)")
+        print(f"Resolution    : {self.d/float(max(self.delta)):.1f} gridpoints per HS diameter (coarsest direction)")
+        print(f"HS bulk EoS   : {self.fmtfunctional}")
+        if self.ljfunctional in ('WDA','MMFA'):
+            print(f"LJ bulk EoS   : {self.ljeos.model} (Johnson, Zollweg & Gubbins form)")
+        if self.ljfunctional in ('MFA','MMFA'):
+            split = 'WCA (r0 = 2^(1/6) sigma)' if self.ljfunctional == 'MFA' else 'BH (r0 = sigma)'
+            if self.uatt_kernel == 'quadrature':
+                print(f"u_att model   : LJ potential, {split}, radial quadrature (panels of 0.01 sigma), no Lanczos factor")
+                if self.rcut is None:
+                    print(f"u_att tail    : analytic transform of -4*epsilon*(sigma/r)^6 beyond r = {self.rtail*self.sigma:.4f}")
+            else:
+                print(f"u_att model   : two-Yukawa map of LJ, {split}" + (", multiplied by the Lanczos factor" if self.lanczos else ", no Lanczos factor"))
+            print(f"u_att(k=0)    : {float(self.amft.real):.5f}  [a_mft = 2*pi*int u_att r^2 dr = {0.5*float(self.amft.real):.5f}]")
+            if self.rcut is None:
+                print(f"Reference     : full LJ with BH split gives u_att(k=0) = -32*pi/9*epsilon*sigma^3 = {-32*pi/9*self.epsilon*self.sigma**3:.5f}")
+        if self.ljfunctional == 'WDA':
+            print(f"WDA weight    : sphere of radius psi*d = {self.psi*self.d:.4f} (psi = {self.psi})")
+        elif self.ljfunctional == 'MMFA':
+            print(f"WDA weight    : sphere of radius d = {self.d:.4f} (correlation term)")
+        print(f"Allowed region: {nallowed} of {ntotal} gridpoints ({100.0*nallowed/ntotal:.2f} %), where Vext < 36.8 kT")
+        if nallowed == 0:
+            print("Warning: no allowed gridpoints; check the external potential.")
+
              
     def set_temperature(self,kT=1.0):
         self.kT = kT
         self.beta = 1/self.kT
 
         if self.ljfunctional != None:
-            self.d = round(BHdiameter(self.kT,sigma=self.sigma,epsilon=self.epsilon),3)
+            self.d = BHdiameter(self.kT,sigma=self.sigma,epsilon=self.epsilon)
         else: self.d = self.sigma
         
         self._create_system()
         
         
-    def set_bulk_density(self,rhob):
+    def set_bulk_density(self,rhob,verbose=None):
         self.rhob = rhob 
         self._calculate_bulk_properties()
+        # verbose=None follows self.verbose; pass verbose=False inside loops
+        if (self.verbose if verbose is None else verbose):
+            self.get_fluid_density_information()
 
     
     def _calculate_bulk_properties(self):
@@ -265,17 +454,20 @@ class DFT():
         self.fid = self.kT*self.rhob*(np.log(self.rhob)-1.0)
         self.muid = self.kT*log(self.rhob)
 
+        # bulk properties are always evaluated in double precision
+        rhob = torch.tensor(self.rhob, dtype=torch.float64)
+
         # Hard-Spheres
-        self.fhs  = self.kT*self.hseos.betaf(torch.tensor(self.rhob)).item()
-        self.muhs = self.kT*self.hseos.betamu(torch.tensor(self.rhob)).item()
+        self.fhs  = self.kT*self.hseos.betaf(rhob).item()
+        self.muhs = self.kT*self.hseos.betamu(rhob).item()
 
         # Lennard-Jones 
         if self.ljfunctional == 'WDA' or self.ljfunctional == 'MMFA':
-            self.fatt = self.ljeos.fexc(torch.tensor(self.rhob),self.kT).item() - self.kT*self.hseos.betaf(torch.tensor(self.rhob)).item()
-            self.muatt = self.ljeos.muexc(torch.tensor(self.rhob),self.kT).item() - self.kT*self.hseos.betamu(torch.tensor(self.rhob)).item()
+            self.fatt = self.ljeos.fexc(rhob,self.kT).item() - self.kT*self.hseos.betaf(rhob).item()
+            self.muatt = self.ljeos.muexc(rhob,self.kT).item() - self.kT*self.hseos.betamu(rhob).item()
         elif self.ljfunctional == 'MFA':
-            self.fatt = 0.5*self.rhob**2*self.amft
-            self.muatt = self.rhob*self.amft
+            self.fatt = 0.5*self.rhob**2*float(self.amft.real)
+            self.muatt = self.rhob*float(self.amft.real)
         else:
             self.fatt = 0.0
             self.muatt = 0.0
@@ -285,10 +477,12 @@ class DFT():
 
         self.f = self.fid + self.fexc
         self.mu = self.muid + self.muexc
+        # bulk pressure from the Gibbs-Duhem relation, p = mu*rho - f
+        self.pb = self.mu*self.rhob - self.f
 
     def calculate_external_potential_lj(self,forcefield_path=None):
 
-        Vext = np.zeros(tuple(self.Ngrid),dtype=np.float32)
+        Vext = np.zeros(tuple(self.Ngrid),dtype=self.npdtype)
         self.Vext_helium = np.zeros_like(Vext)
         #Helium parameters for pycnometer
         epsilonHe = 10.22 # kelvin
@@ -323,11 +517,21 @@ class DFT():
             self.Vext_helium[:] += lj_potential(R,sigmasHe,epsilonsHe,self.rcut,shift_cutoff=self.shift_cutoff)
 
         del R
+        self._log('--- External potential (LJ solid-fluid) ---')
+        self._log(f"Force field   : {forcefield_path if forcefield_path else 'parameters/DREIDING-forcefield.dat'}")
+        self._log(f"Solid atoms   : {len(self.solid_structure)}")
+        self._log("Mixing rule   : Lorentz-Berthelot")
         self.set_external_potential(Vext)
         
     def set_external_potential(self,Vext):
-        self.Vext = torch.zeros(tuple(self.Ngrid),dtype=torch.float32, device=self.device)
-        self.Vext[:] = torch.from_numpy(Vext).to(self.device)
+        self.Vext_raw[:] = torch.from_numpy(Vext).to(self.device)
+        self._log(f"Vext range    : [{float(self.Vext_raw.min()):.4e}, {float(self.Vext_raw.max()):.4e}]")
+        if hasattr(self, 'kT'):
+            print("Warning: external potential set after set_temperature; call set_temperature again to update the allowed region.")
+
+    def _update_allowed(self):
+        self.allowed = (self.beta*self.Vext_raw < 36.8)
+        self.Vext[:] = torch.where(self.allowed, self.Vext_raw, 36.8*self.kT)
 
     def set_initial_condition(self,model='bulk'):
 
@@ -343,22 +547,29 @@ class DFT():
         self.Ngrideff = self.rho[self.allowed].shape[0]
         self.update_system()
 
+        self._log('--- Initial condition ---')
+        self._log(f"Model         : {model}")
+        self._log(f"Active points : {self.Ngrideff}")
+        self._log(f"N             : {float(self.Nabs):.6f}")
+        self._log(f"Mean density  : {float(self.Nabs)/self.Vol:.6e}")
+        self._log(f"F             : {float(self.F):.6e}")
+        self._log(f"Omega         : {float(self.Omega):.6e}")
+        self._log(f"max(n3)       : {float(self.n3.max()):.4f}")
+        if model not in ('bulk','idealgas'):
+            print(f"Warning: unknown initial condition model '{model}'; density left at 1e-16.")
+
+    # These two methods always print: they are explicit requests for information
     def get_information(self):
-        print('============== The DFT 3D for LJ fluids ==============')
-        print('Functionals:')
-        print('HS functional = ',self.fmtfunctional)
-        if self.ljfunctional != None: print('LJ Functional = ',self.ljfunctional)
+        self._print_header()
             
     def get_fluid_density_information(self):
-        print('--- Fluid properties ---')
-        print('epsilon/kB =', self.epsilon, ' K')
-        print('sigma =', self.sigma, ' A')
-        print('Temperature =', self.kT, ' K')
-        print('Baker-Henderson diameter =', self.d, ' A')
-        print('Bulk Density:',self.rhob, ' particles/A³')
-        print('muid:',self.muid.round(3))
-        print('muhs:',self.muhs.round(3))
-        print('muatt:',self.muatt.round(3))
+        print('--- Bulk fluid ---')
+        print(f"rho_b         : {self.rhob:.6e}")
+        print(f"rho_b sigma^3 : {self.rhob*self.sigma**3:.6f}")
+        print(f"packing eta   : {pi*self.rhob*self.d**3/6:.6f}")
+        print(f"mu            : {self.mu:.6f}  (id {self.muid:.6f}, hs {self.muhs:.6f}, att {self.muatt:.6f}; ideal part without the de Broglie term)")
+        print(f"f             : {self.f:.6e}  (id {self.fid:.6e}, hs {self.fhs:.6e}, att {self.fatt:.6e})")
+        print(f"pressure      : {self.pb:.6e}  (p = mu*rho - f; ideal gas value {self.kT*self.rhob:.6e})")
 
     def update_system(self):
         self._calculate_ft()
@@ -380,12 +591,12 @@ class DFT():
         self.n2vec[:] = self.ifftv(self.rho_hat*self.w2vec_hat).real
         self.n1vec[:] = self.n2vec/(2*pi*self.d)
 
-        self.n3[:] = torch.clamp(self.n3, max=1.0-1e-16)  # Ensure n3 is non-negative
+        self.n3[:] = torch.clamp(self.n3, max=1.0 - self.eps)  # Ensure n3 < 1
         self.n2[:] = torch.clamp(self.n2, min=1e-16)  # Ensure n2 is non-negative
         
         if self.fmtfunctional.startswith('a'):
             self.xi = (self.n2vec*self.n2vec).sum(dim=0)/((self.n2)**2)
-            self.xi[:] = torch.clamp(self.xi, max=1.0-1e-16)     
+            self.xi[:] = torch.clamp(self.xi, max=1.0 - self.eps)     
         
         self.phi1 = phi1func(self.n3)
         self.dphi1dn3 = dphi1dnfunc(self.n3)
@@ -444,7 +655,7 @@ class DFT():
 
             self.c1_hat[:] += -self.fft((self.n0*self.dphi1dn3 +(self.n1*self.n2-(self.n1vec*self.n2vec).sum(dim=0))*self.dphi2dn3 + (self.n2**3*(1-self.xi)**3)*self.dphi3dn3) )*self.w3_hat #dPhidn3
 
-            self.c1_hat[:] += (self.fftv( (-self.n2vec*self.phi2))/(2*pi*self.sigma)*self.w2vec_hat).sum(dim=0) #dPhidn1vec
+            self.c1_hat[:] += (self.fftv( (-self.n2vec*self.phi2))/(2*pi*self.d)*self.w2vec_hat).sum(dim=0) #dPhidn1vec
             self.c1_hat[:] += (self.fftv( (-self.n1vec*self.phi2 + (- 6*self.n2*self.n2vec*(1-self.xi)**2)*self.phi3))*self.w2vec_hat).sum(dim=0) #dPhidn2vec
 
         else:
@@ -452,7 +663,7 @@ class DFT():
 
             self.c1_hat[:] += -self.fft(self.n0*self.dphi1dn3 +(self.n1*self.n2-(self.n1vec*self.n2vec).sum(dim=0))*self.dphi2dn3 + (self.n2**3-3*self.n2*(self.n2vec*self.n2vec).sum(dim=0))*self.dphi3dn3)*self.w3_hat #dPhidn3
 
-            self.c1_hat[:] += (self.fftv( (-self.n2vec*self.phi2))/(2*pi*self.sigma)*self.w2vec_hat).sum(dim=0) #dPhidn1vec
+            self.c1_hat[:] += (self.fftv( (-self.n2vec*self.phi2))/(2*pi*self.d)*self.w2vec_hat).sum(dim=0) #dPhidn1vec
             self.c1_hat[:] += (self.fftv( (-self.n1vec*self.phi2 - 6*self.n2*self.n2vec*self.phi3))*self.w2vec_hat).sum(dim=0) #dPhidn2vec
 
         self.c1hs[:] = self.ifft(self.c1_hat).real
@@ -486,13 +697,13 @@ class DFT():
 
 
     def calculate_rho_from_pbar(self, pbar):
-        rhob = torch.pow(10.0,torch.arange(-8,-1.8,0.05))
+        rhob = torch.pow(10.0,torch.arange(-8,-1.8,0.05,dtype=torch.float64))
         pb = self.ljeos.p(rhob,self.kT)*(1e-5*kB)/1e-30 # pressure in bar
         rhob_value = np.interp(pbar, pb.numpy(), rhob.numpy())
         return rhob_value
 
     "The function to evaluate the adsorption isotherm for a given range of bulk pressure"
-    def calculate_isotherm(self, pbar_values,filename='isotherm_results.dat', export_density_profile_from_pbar=None):
+    def calculate_isotherm(self, pbar_values,filename='isotherm_results', export_density_profile_from_pbar=None):
 
         if export_density_profile_from_pbar is None:
             export_density_profile_from_pbar = []
@@ -507,7 +718,15 @@ class DFT():
 
         Nabsarray = np.zeros_like(rhob_values)
 
-        self.set_bulk_density(rhob_values[0])
+        self._log('--- Adsorption isotherm ---')
+        self._log(f"Pressure range: {pbar_values[0]:.3f} to {pbar_values[-1]:.3f} bar ({len(pbar_values)} points)")
+        self._log(f"Bulk densities: {rhob_values[0]:.3e} to {rhob_values[-1]:.3e}")
+        self._log("Optimizer     : Anderson (3 parameter sets tried in sequence), logs in optimizer_logs/")
+        self._log(f"Output file   : {filename}.dat")
+        if export_indices:
+            self._log(f"Density cubes : {len(export_indices)} profile(s) exported, nearest to P = {list(export_density_profile_from_pbar)} bar")
+
+        self.set_bulk_density(rhob_values[0],verbose=False)
 
         self.set_initial_condition(model="bulk")
 
@@ -550,7 +769,7 @@ class DFT():
         ]
 
         for i, rhob in enumerate(rhob_values):
-            self.set_bulk_density(float(rhob))
+            self.set_bulk_density(float(rhob),verbose=False)
 
             # State inherited from the previous converged density.
             initial_state = self.state.detach().clone()
@@ -635,3 +854,4 @@ class DFT():
         df['Excess adsorption (cm^3 STP/cm^3)'] = 1e30*(kB*273.15/1e5)*Nexcarray/self.Vpore
 
         df.to_csv(f"{filename}.dat", index=False)
+        self._log(f"Isotherm saved to {filename}.dat")

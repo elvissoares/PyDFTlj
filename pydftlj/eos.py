@@ -6,7 +6,7 @@ from .aux import phi1func,dphi1dnfunc,phi2func,dphi2dnfunc, phi3func, dphi3dnfun
 # Author: Elvis do A. Soares
 # Github: @elvissoares
 # Date: 2023-02-23
-# Updated: 2024-09-25
+# Updated: 2026-12-01
 
 " The hard-Spheres equation of state"
 ###############################################################
@@ -53,14 +53,14 @@ xljMBWR = (0.862308,2.976218,-8.402230,0.105413,-0.856458,1.582759,0.763942,1.75
 # Reference: May, H.-O., & Mausbach, P. (2012). Riemannian geometry study of vapor-liquid phase equilibria and supercritical behavior of the Lennard-Jones fluid. Physical Review E, 85(3), 031201. https://doi.org/10.1103/PhysRevE.85.031201
 xljMay12 = (0.8623085097507421,2.976218765822098,-8.402230115796038,0.1054136629203555,-0.8564583828174598,1.44787318813706322,-0.310267527929454501,3.26700773856663408,4402.40210429518902,0.0165375389359225696,7.42150201869250559,-40.7967106914122298,16.4537825382141350,12.8389071227935610,-1407.06580259642897,-33.2251738947705988,17.8209627529619184,-331.646081795803070,331.495131943892488,-4399.44711295106300,-3.05878673562233238,-12849.6469455607240,9.96912508326940738,-16399.8349720621627,-256.926076715047884,-14588.020393359636,88.3082960748521799,-6417.29842088150144,121.307436784732417,-4461.88332740913756,-507.183302372831804,37.2385794546305178)
 
-def acoef(kTstar,model='NewMBWR'):
+def acoef(kTstar,model='MBWR'):
     if model == 'MBWR':
         xlj = xljMBWR
     elif model == 'NewMBWR':
         xlj = xljMay12
     return [xlj[0]*kTstar+xlj[1]*np.sqrt(kTstar)+xlj[2]+xlj[3]/kTstar+xlj[4]/kTstar**2,xlj[5]*kTstar+xlj[6]+xlj[7]/kTstar+xlj[8]/kTstar**2,xlj[9]*kTstar+xlj[10]+xlj[11]/kTstar,xlj[12],xlj[13]/kTstar+xlj[14]/kTstar**2,xlj[15]/kTstar,xlj[16]/kTstar+xlj[17]/kTstar**2,xlj[18]/kTstar**2]
 
-def bcoef(kTstar,model='NewMBWR'):
+def bcoef(kTstar,model='MBWR'):
     if model == 'MBWR':
         xlj = xljMBWR
     elif model == 'NewMBWR':
@@ -70,7 +70,7 @@ def bcoef(kTstar,model='NewMBWR'):
 def Gfunc(rhostar):
     gamma = 3.0
     F = exp(-gamma*rhostar**2)
-    G = [(1-F)/(2*gamma)]
+    G = [-torch.expm1(-gamma*rhostar**2)/(2*gamma)]   # (1-F)/(2*gamma) without cancellation at low density
     for i in range(1,6):
         G.append(-(F*rhostar**(2*i)-(2*i)*G[i-1])/(2*gamma))
     return G
@@ -202,6 +202,9 @@ class LJEOS():
     def VLE(self,kTmin=0.62):
         return Calculate_VaporLiquidEquilibria(self,kTmin=kTmin)
 
+    def coexistence(self,kT):
+        return Calculate_Coexistence(self,kT)
+
 # Objective function to critical point
 def objective_cr(x,eos):
     [rho,kT] = x
@@ -238,4 +241,38 @@ def Calculate_VaporLiquidEquilibria(eos,kTmin=0.62):
         p_pcsafteos=np.append(p_pcsafteos,eos.p(torch.tensor(rhol, dtype=torch.float64),kT).numpy())
     return [rhoc,kTc,np.hstack((rhovarray[::-1],rholarray)),np.hstack((kTarray[::-1],kTarray)),np.hstack((p_pcsafteos[::-1],p_pcsafteos))] 
 
+def Calculate_Coexistence(eos, kT, rhomax=1.1, npoints=2000):
+    """Vapor-liquid coexistence at a given temperature.
+    Returns (rhov, rhol, p, mu). rhomax is in units of 1/sigma^3."""
+    def val(fn, rho):
+        return float(fn(torch.tensor(rho, dtype=torch.float64), kT))
+    p = lambda rho: val(eos.p, rho)
+    mu = lambda rho: val(eos.mu, rho)
+    dpdrho = lambda rho: val(eos.dpdrho, rho)
 
+    # 1. spinodals: sign changes of dp/drho along the isotherm
+    rho = np.linspace(1e-4, rhomax, npoints)/eos.sigma**3
+    dp = eos.dpdrho(torch.tensor(rho, dtype=torch.float64), kT).numpy()
+    unstable = np.where(dp < 0.0)[0]
+    if unstable.size == 0:
+        raise ValueError(f"No van der Waals loop at kT = {kT}: temperature above the critical point.")
+    i1, i2 = unstable[0], unstable[-1]
+    if i1 == 0 or i2 == npoints-1:
+        raise ValueError("Spinodal outside the density range; change rhomax.")
+    rhos_v = optimize.brentq(dpdrho, rho[i1-1], rho[i1])   # vapor spinodal (pressure maximum)
+    rhos_l = optimize.brentq(dpdrho, rho[i2], rho[i2+1])   # liquid spinodal (pressure minimum)
+    pmax, pmin = p(rhos_v), p(rhos_l)
+
+    # 2. densities of each branch at a given pressure
+    rho_tiny = 1e-14/eos.sigma**3
+    rhov_of_p = lambda P: optimize.brentq(lambda r: p(r) - P, rho_tiny, rhos_v, xtol=1e-16)
+    rhol_of_p = lambda P: optimize.brentq(lambda r: p(r) - P, rhos_l, rho[-1], xtol=1e-16)
+
+    # 3. pressure at which the chemical potentials are equal
+    dmu = lambda P: mu(rhol_of_p(P)) - mu(rhov_of_p(P))
+    plow = max(pmin, 0.0) + 1e-8*pmax
+    phigh = pmax*(1.0 - 1e-8)
+    pcoex = optimize.brentq(dmu, plow, phigh, xtol=1e-16, rtol=1e-13)
+
+    rhov, rhol = rhov_of_p(pcoex), rhol_of_p(pcoex)
+    return rhov, rhol, pcoex, mu(rhol)
