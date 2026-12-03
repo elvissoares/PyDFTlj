@@ -9,7 +9,7 @@ import pandas as pd
 # Author: Elvis do A. Soares
 # Github: @elvissoares
 # Date: 2023-04-27
-# Updated: 2026-12-02
+# Updated: 2026-12-03
 
 # from CODATA: https://www.codata.org/values
 kB = 1.380649e-23 # J/K
@@ -43,6 +43,12 @@ amu=1.66053906892e-27 # atomic mass unit (u)
 " With a cut-off, the JZG-Johnson, JZG-BH and PeTS options make the bulk limit of the functional "
 " the equation of state of the cut fluid. With eos = JZG only the inhomogeneous part feels the cut-off. "
 " psi = radius of the WDA weight in units of d (default 1.3862 with JZG and 1.21 with PeTS). "
+
+" The ensemble is selected after the object is created: "
+" set_bulk_density(rhob): grand canonical ensemble (default), the chemical potential is that of the bulk density rhob "
+" set_number_of_particles(N): canonical ensemble, the density is minimized at fixed N and the chemical potential "
+"     is the Lagrange multiplier of the constraint (Lutsko & Lam, Phys. Rev. E 98, 012604 (2018)). "
+"     This is the mode for bubbles and droplets, which are saddle points in the grand canonical ensemble. "
 
 " The Fourier transform of the attractive potential is selected by: "
 " kernel = quadrature (radial quadrature of the LJ potential split at sigma; default) "
@@ -109,6 +115,10 @@ class DFT():
         else:
             self.uatt_kernel = None       # no mean-field term
             
+        # ensemble: grand canonical by default; see set_number_of_particles
+        self.fixedN = False
+        self.Ntarget = None
+
         self.verbose = verbose
         if self.verbose:
             self._print_header()
@@ -492,6 +502,29 @@ class DFT():
             self.get_fluid_density_information()
 
     
+    def set_number_of_particles(self,N=None):
+        """Canonical ensemble: minimize the free energy at a fixed number of particles N.
+        The chemical potential becomes the Lagrange multiplier of the constraint,
+            mu = (1/N) int rho(r) [dF/drho(r) + Vext(r)] dr     (Lutsko & Lam, Phys. Rev. E 98, 012604 (2018), Eq. 33)
+        and the density is rescaled to N after every update. At convergence the profile is a stationary point of the
+        grand potential at this mu, e.g. the critical bubble or droplet. N=None restores the grand canonical ensemble."""
+        if N is None:
+            self.fixedN = False
+            self.Ntarget = None
+            self._log("Ensemble      : grand canonical (chemical potential from set_bulk_density)")
+        else:
+            self.fixedN = True
+            self.Ntarget = float(N)
+            self._log(f"Ensemble      : canonical, N = {self.Ntarget:.6f} (mean density {self.Ntarget/self.Vol:.6e})")
+            if hasattr(self, 'state'):
+                self.apply_update()
+
+    def _calculate_mu_fixedN(self):
+        # Lagrange multiplier of the constraint on the number of particles
+        a = self.allowed
+        N = torch.sum(self.rho[a])*self.dV
+        self.mu = self.kT*float(torch.sum(self.rho[a]*(self.lnrho[a] - self.c1[a] + self.beta*self.Vext[a]))*self.dV/N)
+
     def _calculate_bulk_properties(self):
         # Ideal Gas
         self.fid = self.kT*self.rhob*(np.log(self.rhob)-1.0)
@@ -576,11 +609,47 @@ class DFT():
         self.allowed = (self.beta*self.Vext_raw < 36.8)
         self.Vext[:] = torch.where(self.allowed, self.Vext_raw, 36.8*self.kT)
 
-    def set_initial_condition(self,model='bulk'):
-
+    def set_initial_condition(self,model='bulk',rho_in=None,rho_out=None,radius=None,thickness=None,width=1.0,center=None,axis=0):
+        """Initial density profile.
+        model = 'bulk'     : uniform density rhob
+              = 'idealgas' : rhob*exp(-Vext/kT)
+              = 'sphere'   : sphere of density rho_in and radius 'radius' in a fluid of density rho_out, with a tanh
+                             profile of width 'width'. A droplet has rho_in > rho_out and a bubble rho_in < rho_out.
+                             With a fixed number of particles and radius=None, the radius is taken from N.
+              = 'slab'     : slab of density rho_in and thickness 'thickness' (default: half of the box) normal to
+                             the direction 'axis', in a fluid of density rho_out.
+        center: position of the centre of the sphere or slab (default: centre of the box).
+        With a fixed number of particles the profile is rescaled to N."""
         self.rho[:] = 1e-16
-        if model == 'bulk': self.rho[self.allowed] = self.rhob
+        if model == 'bulk': self.rho[self.allowed] = self.Ntarget/self.Vol if (self.fixedN and not hasattr(self,'rhob')) else self.rhob
         elif model == 'idealgas': self.rho[self.allowed] = self.rhob*torch.exp(-self.beta*self.Vext[self.allowed])
+        elif model in ('sphere','slab'):
+            if rho_in is None or rho_out is None:
+                raise ValueError(f"The initial condition '{model}' needs rho_in and rho_out.")
+            lengths = np.array([self.xmax-self.xmin, self.ymax-self.ymin, self.zmax-self.zmin], dtype=float)
+            origin = np.array([self.xmin, self.ymin, self.zmin], dtype=float)
+            c = origin + 0.5*lengths if center is None else np.array(center, dtype=float)
+            grids = (self.X + 0.5*self.padding_length[0], self.Y + 0.5*self.padding_length[1], self.Z + 0.5*self.padding_length[2])
+            d = [g - c[i] for i, g in enumerate(grids)]
+            d = [di - lengths[i]*np.round(di/lengths[i]) for i, di in enumerate(d)]   # minimum image
+            if model == 'sphere':
+                if radius is None:
+                    if not self.fixedN:
+                        raise ValueError("Give the radius of the sphere, or fix the number of particles first.")
+                    volume = (self.Ntarget - rho_out*self.Vol)/(rho_in - rho_out)
+                    if volume <= 0.0 or volume >= self.Vol:
+                        raise ValueError("The number of particles is not compatible with rho_in and rho_out in this box.")
+                    radius = (3.0*volume/(4.0*pi))**(1.0/3.0)
+                dist = np.sqrt(d[0]**2 + d[1]**2 + d[2]**2)
+                half = radius
+            else:
+                if thickness is None: thickness = 0.5*lengths[axis]
+                dist = np.abs(d[axis])
+                half = 0.5*thickness
+            profile = rho_out + 0.5*(rho_in - rho_out)*(1.0 - np.tanh((dist - half)/width))
+            profile = torch.from_numpy(profile).to(device=self.device, dtype=self.rho.dtype)
+            self.rho[self.allowed] = profile[self.allowed]
+            self.initial_radius = radius if model == 'sphere' else None
 
         self.rho[:] = torch.clamp(self.rho, min=1e-16)  # Ensure rho is non-negative
         self.lnrho[:] = torch.log(self.rho)
@@ -588,18 +657,44 @@ class DFT():
         self.best_state = self.state.clone()
 
         self.Ngrideff = self.rho[self.allowed].shape[0]
-        self.update_system()
+        self.apply_update()    # rescales to N in the canonical ensemble and updates the system
 
         self._log('--- Initial condition ---')
         self._log(f"Model         : {model}")
+        if model == 'sphere':
+            self._log(f"Sphere        : radius {radius:.4f}, rho_in = {rho_in:.6f}, rho_out = {rho_out:.6f}, width {width}")
+        elif model == 'slab':
+            self._log(f"Slab          : thickness {thickness:.4f} along axis {axis}, rho_in = {rho_in:.6f}, rho_out = {rho_out:.6f}, width {width}")
         self._log(f"Active points : {self.Ngrideff}")
         self._log(f"N             : {float(self.Nabs):.6f}")
         self._log(f"Mean density  : {float(self.Nabs)/self.Vol:.6e}")
         self._log(f"F             : {float(self.F):.6e}")
+        self._log(f"mu            : {self.mu:.6f}" + (" (Lagrange multiplier at fixed N)" if self.fixedN else ""))
         self._log(f"Omega         : {float(self.Omega):.6e}")
         self._log(f"max(n3)       : {float(self.n3.max()):.4f}")
-        if model not in ('bulk','idealgas'):
+        if model not in ('bulk','idealgas','sphere','slab'):
             print(f"Warning: unknown initial condition model '{model}'; density left at 1e-16.")
+
+    def radial_profile(self,center=None,dr=None,rmax=None):
+        """Spherical average of the density around 'center' (default: centre of the box).
+        Returns the centres of the radial bins and the mean density in each bin."""
+        lengths = np.array([self.xmax-self.xmin, self.ymax-self.ymin, self.zmax-self.zmin], dtype=float)
+        origin = np.array([self.xmin, self.ymin, self.zmin], dtype=float)
+        c = origin + 0.5*lengths if center is None else np.array(center, dtype=float)
+        grids = (self.X + 0.5*self.padding_length[0], self.Y + 0.5*self.padding_length[1], self.Z + 0.5*self.padding_length[2])
+        d = [g - c[i] for i, g in enumerate(grids)]
+        d = [di - lengths[i]*np.round(di/lengths[i]) for i, di in enumerate(d)]   # minimum image
+        dist = np.sqrt(d[0]**2 + d[1]**2 + d[2]**2).ravel()
+        if dr is None: dr = float(max(self.delta))
+        if rmax is None: rmax = 0.5*float(min(lengths))
+        nbins = int(rmax/dr)
+        index = (dist/dr).astype(int)
+        inside = index < nbins
+        rho = self.rho.detach().cpu().numpy().ravel()
+        counts = np.bincount(index[inside], minlength=nbins)
+        sums = np.bincount(index[inside], weights=rho[inside], minlength=nbins)
+        r = (np.arange(nbins) + 0.5)*dr
+        return r[counts > 0], sums[counts > 0]/counts[counts > 0]
 
     # These two methods always print: they are explicit requests for information
     def get_information(self):
@@ -618,6 +713,8 @@ class DFT():
         self._calculate_ft()
         self._calculate_weighted_densities()
         self._calculate_c1()
+        if self.fixedN:
+            self._calculate_mu_fixedN()
         self._calculate_free_energy()
         self._calculate_omega()
         self.Nabs = torch.sum(self.rho)*self.dV
@@ -733,10 +830,20 @@ class DFT():
     def apply_update(self):
         self.lnrho[:] = self.state
         self.rho[:] = torch.clamp(torch.exp(self.lnrho), min=1e-16)  # Ensure rho is non-negative
+        if self.fixedN:
+            # rescale the density to the prescribed number of particles (a constant shift of ln rho)
+            a = self.allowed
+            shift = np.log(self.Ntarget/float(torch.sum(self.rho[a])*self.dV))
+            self.state[a] += shift
+            self.lnrho[a] += shift
+            self.rho[a] = torch.exp(self.lnrho[a])
         self.update_system()
     
     def compute_energy(self):
-        return self.Omega  # or total Helmholtz free energy functional
+        if self.fixedN:
+            # Helmholtz free energy in the external field: the functional minimized at fixed N
+            return self.F + torch.sum(self.Vext*self.rho)*self.dV
+        return self.Omega  # grand potential
 
 
     def calculate_rho_from_pbar(self, pbar):
