@@ -5,7 +5,7 @@ from scipy.special import sici
 # Author: Elvis do A. Soares
 # Github: @elvissoares
 # Date: 2022-05-05
-# Update: 2026-12-01
+# Update: 2026-12-02
 
 def lj_potential(r,sigma,epsilon,rcut,shift_cutoff=False):
     if shift_cutoff:
@@ -127,6 +127,22 @@ def uattFT_quadrature(K, sigma, epsilon, cutoff=None, shift_cutoff=False, h=0.01
 
     out = (epsilon*sigma**3)*out[inverse].reshape(tuple(K.shape))
     return torch.from_numpy(out).to(device=K.device, dtype=K.dtype)
+
+def uatt_moments(sigma=1.0, epsilon=1.0, cutoff=None, shift_cutoff=False):
+    """Analytic radial moments of the attractive LJ potential with the BH split at sigma.
+
+    u_att(r) = u_LJ(r) - s*u_LJ(rc) for sigma < r < rc (s = 1 if shift_cutoff else 0), zero elsewhere.
+    Returns (M2, M4) with M2 = int u_att r^2 dr and M4 = int u_att r^4 dr.
+    Then u_att(k=0) = 4*pi*M2, a_mft = 2*pi*M2 and the mean-field gradient coefficient is -(2*pi/3)*M4.
+    """
+    if cutoff is None:
+        M2, M4 = -8.0/9.0, -24.0/7.0
+    else:
+        xc = float(cutoff)/sigma
+        uc = 4.0*(xc**-12 - xc**-6) if shift_cutoff else 0.0
+        M2 = 4.0*((1 - xc**-9)/9 - (1 - xc**-3)/3) - uc*(xc**3 - 1)/3
+        M4 = 4.0*((1 - xc**-7)/7 - (1 - xc**-1)) - uc*(xc**5 - 1)/5
+    return epsilon*sigma**3*M2, epsilon*sigma**5*M4
 
 " The Two Yukawa representation of LJ potential"
 

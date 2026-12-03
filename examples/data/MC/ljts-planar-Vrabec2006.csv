@@ -1,0 +1,24 @@
+# Planar vapor-liquid interface of the Lennard-Jones fluid truncated and shifted at 2.5 sigma (reduced units: sigma = epsilon = kB = 1)
+# Method: molecular dynamics of a liquid slab with two interfaces of area l^2 each; surface tension by the virial route; Table 2 of the reference
+# Reference: J. Vrabec, G. K. Kedia, G. Fuchs and H. Hasse, Mol. Phys. 104, 1509 (2006), https://doi.org/10.1080/00268970600556774
+# Columns: T = temperature, l = lateral box length, N = number of molecules, rho_liq and rho_vap = bulk densities from the fit of a tanh profile,
+#          D = interfacial thickness of the tanh profile, gamma = surface tension, gamma_err = statistical uncertainty
+T,l,N,rho_liq,rho_vap,D,gamma,gamma_err
+0.625,11.85,2759,0.8244,0.0024,1.5658,0.727,0.009
+0.650,11.91,2769,0.8120,0.0036,1.6616,0.675,0.009
+0.675,11.97,2769,0.7994,0.0051,1.7494,0.633,0.009
+0.700,12.04,2776,0.7863,0.0072,1.8621,0.581,0.008
+0.725,12.11,2782,0.7729,0.0095,1.9844,0.549,0.009
+0.750,12.18,2797,0.7599,0.0122,2.1065,0.493,0.008
+0.775,12.26,2852,0.7452,0.0153,2.2517,0.455,0.008
+0.800,12.34,2872,0.7307,0.0203,2.4348,0.403,0.007
+0.825,12.43,2888,0.7156,0.0244,2.5695,0.369,0.007
+0.850,12.52,2897,0.6993,0.0302,2.7943,0.322,0.007
+0.875,12.63,2961,0.6821,0.0368,3.0027,0.275,0.006
+0.900,12.75,2958,0.6632,0.0443,3.3181,0.239,0.006
+0.925,12.87,3065,0.6437,0.0508,3.6935,0.191,0.006
+0.950,13.01,3141,0.6222,0.0635,4.0550,0.156,0.006
+0.975,13.18,3315,0.5987,0.0793,4.6938,0.122,0.005
+1.000,13.39,3538,0.5672,0.0891,5.4502,0.081,0.005
+1.025,13.66,3597,0.5265,0.1064,7.1065,0.057,0.004
+1.050,14.05,4027,0.4827,0.1233,8.1196,0.030,0.004

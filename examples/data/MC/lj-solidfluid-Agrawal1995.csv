@@ -1,0 +1,35 @@
+# Solid-fluid coexistence of the Lennard-Jones fluid (reduced units: sigma = epsilon = kB = 1)
+# Method: Gibbs-Duhem integration with Monte Carlo simulation
+# Reference: R. Agrawal and D. A. Kofke, Mol. Phys. 85, 43 (1995), https://doi.org/10.1080/00268979500100921
+# Columns: T = temperature, rho_fluid = density of the coexisting fluid, rho_solid = density of the coexisting solid
+# Note: rows with rho_fluid < 0.01 belong to the sublimation line (vapor-solid); the others to the melting line (liquid-solid)
+T,rho_fluid,rho_solid
+0.585,0.000257,0.9883
+0.625,0.000565,0.9792
+0.648,0.000858,0.9731
+0.664,0.001141,0.9689
+0.677,0.001422,0.9642
+0.687,0.001702,0.9622
+0.68681,0.847,0.962
+0.6872,0.85,0.964
+0.68775,0.85,0.962
+0.68823,0.847,0.963
+0.68918,0.847,0.964
+0.69013,0.85,0.964
+0.69204,0.848,0.964
+0.69444,0.85,0.964
+0.69832,0.851,0.964
+0.70422,0.853,0.966
+0.71225,0.857,0.966
+0.72516,0.859,0.969
+0.74294,0.867,0.97
+0.76982,0.872,0.974
+0.80906,0.881,0.981
+0.8658,0.899,0.991
+0.94607,0.913,1.002
+1.0604,0.937,1.02
+1.221,0.963,1.043
+1.443,0.998,1.074
+1.74825,1.04,1.111
+2.1692,1.09,1.157
+2.7397,1.144,1.211

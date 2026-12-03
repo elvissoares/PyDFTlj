@@ -1,0 +1,9 @@
+# Solid-fluid coexistence of the Lennard-Jones fluid (reduced units: sigma = epsilon = kB = 1)
+# Method: Monte Carlo simulation
+# Reference: J.-P. Hansen and L. Verlet, Phys. Rev. 184, 151 (1969), https://doi.org/10.1103/PhysRev.184.151
+# Columns: T = temperature, rho_fluid = density of the coexisting fluid, rho_solid = density of the coexisting solid
+T,rho_fluid,rho_solid
+0.75,0.875,0.973
+1.15,0.936,1.024
+1.35,0.964,1.053
+2.74,1.113,1.179

@@ -1,6 +1,6 @@
 import numpy as np
 from numpy import pi, log, round, meshgrid
-from .eos import HSEOS, LJEOS, BHdiameter
+from .eos import HSEOS, LJEOS, LJcutEOS, PeTSEOS, BHdiameter, PeTSdiameter
 from .aux import w3FT, w2FT,phi1func,dphi1dnfunc,phi2func,dphi2dnfunc, phi3func, dphi3dnfunc, lj3dFT, uattFT_quadrature, lj_potential
 from .optimizer import Optimizer
 import torch
@@ -9,7 +9,7 @@ import pandas as pd
 # Author: Elvis do A. Soares
 # Github: @elvissoares
 # Date: 2023-04-27
-# Updated: 2026-12-01
+# Updated: 2026-12-02
 
 # from CODATA: https://www.codata.org/values
 kB = 1.380649e-23 # J/K
@@ -35,6 +35,15 @@ amu=1.66053906892e-27 # atomic mass unit (u)
 "            = WBII+WDA (WBI + Weighted Density Approximation using MBWR EoS) "
 "            = WBII+MMFA (WBI + Modified Mean Field Approximation ) "
 
+" The bulk equation of state used by the WDA and MMFA functionals is selected by: "
+" eos = JZG (default; Johnson-Zollweg-Gubbins EoS of the full LJ fluid, whatever the cut-off) "
+"     = JZG-Johnson (JZG + mean-field correction of Johnson et al. for the cut and shifted potential) "
+"     = JZG-BH (JZG + mean-field correction with the shift counted from sigma) "
+"     = PeTS (Heier et al. EoS for the LJ fluid truncated and shifted at 2.5 sigma, with its own diameter) "
+" With a cut-off, the JZG-Johnson, JZG-BH and PeTS options make the bulk limit of the functional "
+" the equation of state of the cut fluid. With eos = JZG only the inhomogeneous part feels the cut-off. "
+" psi = radius of the WDA weight in units of d (default 1.3862 with JZG and 1.21 with PeTS). "
+
 " The Fourier transform of the attractive potential is selected by: "
 " kernel = quadrature (radial quadrature of the LJ potential split at sigma; default) "
 "        = yukawa (analytical two-Yukawa map of the LJ potential) "
@@ -51,7 +60,7 @@ amu=1.66053906892e-27 # atomic mass unit (u)
 " Bulk properties (mu, f, p) are always evaluated in double precision. "
 
 class DFT():
-    def __init__(self,functional='WBI+MMFA',padding=False,device='cuda', verbose=True, kernel='quadrature', precision='single', lanczos=True):
+    def __init__(self,functional='WBI+MMFA',padding=False,device='cuda', verbose=True, kernel='quadrature', precision='single', lanczos=True, eos='JZG', psi=None):
         if device is None:
             device = 'cuda' if torch.cuda.is_available() else 'cpu'
         elif str(device).startswith('cuda') and not torch.cuda.is_available():
@@ -76,11 +85,17 @@ class DFT():
         self.padding = padding
         if '+' in self.functional:
             self.fmtfunctional, self.ljfunctional = self.functional.split('+')
-            if self.ljfunctional == 'WDA':
-                self.psi = 1.3862 # for WDA
         else:
             self.fmtfunctional = self.functional
             self.ljfunctional = None
+
+        # Bulk equation of state of the WDA and MMFA functionals
+        if eos not in ('JZG','JZG-Johnson','JZG-BH','PeTS'):
+            raise ValueError(f"Unknown eos '{eos}'. Available: JZG, JZG-Johnson, JZG-BH, PeTS")
+        self.eos = eos
+        if self.ljfunctional == 'WDA':
+            # radius of the weight function in units of d: 1.3862 (Sauer & Gross) or 1.21 (Heier et al., PeTS)
+            self.psi = psi if psi is not None else (1.21 if self.eos == 'PeTS' else 1.3862)
 
         # Fourier transform of the attractive potential
         if kernel not in ('quadrature','yukawa'):
@@ -114,8 +129,15 @@ class DFT():
         print('============== PyDFTlj: cDFT for LJ fluids in 3D ==============')
         print(f"Functional    : {self.functional}")
         print(f"  Hard-sphere : {self.fmtfunctional} ({fmt_names.get(self.fmtfunctional, 'unknown')})")
+        lj_names['WDA'] = 'Weighted Density Approximation'
+        eos_names = {'JZG': 'Johnson-Zollweg-Gubbins (full LJ)',
+                     'JZG-Johnson': 'Johnson-Zollweg-Gubbins + cut-off correction of Johnson et al.',
+                     'JZG-BH': 'Johnson-Zollweg-Gubbins + cut-off correction with shift from sigma',
+                     'PeTS': 'PeTS (LJ truncated and shifted at 2.5 sigma)'}
         if self.ljfunctional is not None:
             print(f"  Attractive  : {self.ljfunctional} ({lj_names.get(self.ljfunctional, 'unknown')})")
+            if self.ljfunctional in ('WDA','MMFA'):
+                print(f"  Bulk EoS    : {self.eos} ({eos_names[self.eos]})")
             if self.ljfunctional == 'WDA':
                 print(f"  psi (WDA)   : {self.psi}")
             if self.uatt_kernel == 'quadrature':
@@ -339,7 +361,16 @@ class DFT():
 
         #  Defining the Equation of States
         self.hseos = HSEOS(sigma=self.d,model=self.fmtfunctional)
-        self.ljeos = LJEOS(sigma=self.sigma,epsilon=self.epsilon)
+        if self.eos == 'PeTS':
+            self.ljeos = PeTSEOS(sigma=self.sigma,epsilon=self.epsilon)
+            if self.ljfunctional in ('WDA','MMFA') and (self.rcut is None or not self.shift_cutoff or abs(self.rcut/self.sigma-2.5) > 1e-8):
+                print("Warning: the PeTS EoS describes the LJ fluid truncated and shifted at 2.5 sigma; set cut_off=2.5*sigma and shift_cutoff=True.")
+        elif self.eos in ('JZG-Johnson','JZG-BH') and self.rcut is not None:
+            self.ljeos = LJcutEOS(sigma=self.sigma,epsilon=self.epsilon,cutoff=self.rcut,shift_cutoff=self.shift_cutoff,correction=self.eos.split('-')[1])
+        else:
+            self.ljeos = LJEOS(sigma=self.sigma,epsilon=self.epsilon)
+            if self.eos in ('JZG-Johnson','JZG-BH') and self.ljfunctional in ('WDA','MMFA'):
+                print(f"Warning: eos='{self.eos}' requested without a cut-off; using the full LJ equation of state.")
 
         # creating arrays
         self.rho = torch.zeros(tuple(self.Ngrid),dtype=self.dtype, device=self.device)
@@ -389,6 +420,8 @@ class DFT():
                 self.ulj_hat = self._ulj_hat_cache
             else:
                 self.ulj_hat = lj3dFT(self.Knorm,self.sigma,self.epsilon,cutoff=self.rcut,shift_cutoff=self.shift_cutoff,model='BH')*self.sigmaLancsoz # to avoid Gibbs phenomenum
+            # the correlation term subtracts amft*rhobar^2/2 with amft = u_att(k=0) of the kernel in use,
+            # so the bulk limit of the functional is exactly the equation of state in self.ljeos
             self.amft = self.ulj_hat[0,0,0]
             self.uint = torch.zeros_like(self.rho)
             self.w_hat = w3FT(self.Knorm,sigma=2*self.d)*self.sigmaLancsoz/(pi*(2*self.d)**3/6)
@@ -403,13 +436,20 @@ class DFT():
         print(f"kT            : {self.kT}")
         if self.ljfunctional is not None:
             print(f"kT/epsilon    : {self.kT/self.epsilon:.4f}")
-            print(f"HS diameter d : {self.d:.6f} (Barker-Henderson; d/sigma = {self.d/self.sigma:.6f})")
+            print(f"HS diameter d : {self.d:.6f} ({'PeTS' if self.eos == 'PeTS' else 'Barker-Henderson'}; d/sigma = {self.d/self.sigma:.6f})")
         else:
             print(f"HS diameter d : {self.d} (= sigma)")
         print(f"Resolution    : {self.d/float(max(self.delta)):.1f} gridpoints per HS diameter (coarsest direction)")
         print(f"HS bulk EoS   : {self.fmtfunctional}")
         if self.ljfunctional in ('WDA','MMFA'):
-            print(f"LJ bulk EoS   : {self.ljeos.model} (Johnson, Zollweg & Gubbins form)")
+            if self.eos == 'PeTS':
+                print("LJ bulk EoS   : PeTS (Heier et al., 2018)")
+            elif isinstance(self.ljeos, LJcutEOS):
+                print(f"LJ bulk EoS   : {self.ljeos.model} (Johnson, Zollweg & Gubbins form) + {self.ljeos.delta:.5f}*rho^2 ({self.ljeos.correction} cut-off correction)")
+            else:
+                print(f"LJ bulk EoS   : {self.ljeos.model} (Johnson, Zollweg & Gubbins form), full LJ")
+                if self.rcut is not None:
+                    print("Note          : the cut-off acts only on the inhomogeneous part; the bulk limit is the full LJ fluid")
         if self.ljfunctional in ('MFA','MMFA'):
             split = 'WCA (r0 = 2^(1/6) sigma)' if self.ljfunctional == 'MFA' else 'BH (r0 = sigma)'
             if self.uatt_kernel == 'quadrature':
@@ -435,7 +475,10 @@ class DFT():
         self.beta = 1/self.kT
 
         if self.ljfunctional != None:
-            self.d = BHdiameter(self.kT,sigma=self.sigma,epsilon=self.epsilon)
+            if self.eos == 'PeTS' and self.ljfunctional in ('WDA','MMFA'):
+                self.d = PeTSdiameter(self.kT,sigma=self.sigma,epsilon=self.epsilon)
+            else:
+                self.d = BHdiameter(self.kT,sigma=self.sigma,epsilon=self.epsilon)
         else: self.d = self.sigma
         
         self._create_system()

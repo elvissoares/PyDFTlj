@@ -2,11 +2,11 @@ import numpy as np
 import torch
 from torch import exp, log
 from scipy import optimize
-from .aux import phi1func,dphi1dnfunc,phi2func,dphi2dnfunc, phi3func, dphi3dnfunc
+from .aux import phi1func,dphi1dnfunc,phi2func,dphi2dnfunc, phi3func, dphi3dnfunc, uatt_moments
 # Author: Elvis do A. Soares
 # Github: @elvissoares
 # Date: 2023-02-23
-# Updated: 2026-12-01
+# Updated: 2026-12-02
 
 " The hard-Spheres equation of state"
 ###############################################################
@@ -205,6 +205,151 @@ class LJEOS():
     def coexistence(self,kT):
         return Calculate_Coexistence(self,kT)
 
+    def spinodals(self,kT):
+        return Calculate_Spinodals(self,kT)
+
+    def critical_point(self):
+        return Calculate_CriticalPoint(self)
+
+" The Lennard-Jones equation of state with a mean-field correction for a cut (and shifted) potential"
+
+###############################################################
+class LJcutEOS(LJEOS):
+    """Johnson-Zollweg-Gubbins EoS of the full LJ fluid plus a mean-field term for the cut potential,
+
+        f = f_LJ + delta * rho^2 ,   delta in units of epsilon*sigma^3.
+
+    correction = 'BH'      : delta = 2*pi*int_sigma^inf (u_cut - u_LJ) r^2 dr, the shift counted from sigma.
+                             It is the bulk limit of the MMFA functional when only the mean-field term
+                             is cut (case A1 of the LJTS study).
+               = 'Johnson' : delta = 2*pi*int_0^inf (u_cut - u_LJ) r^2 dr, the shift counted from zero,
+                             as proposed by Johnson, Zollweg and Gubbins (1993).
+    For cutoff = 2.5*sigma with shift: delta = 1.03522 ('BH') and 1.06940 ('Johnson').
+    """
+    def __init__(self,sigma=1.0,epsilon=1.0,cutoff=2.5,shift_cutoff=True,model='MBWR',correction='BH'):
+        super().__init__(sigma=sigma,epsilon=epsilon,model=model)
+        self.cutoff = cutoff
+        self.shift_cutoff = shift_cutoff
+        self.correction = correction
+        M2cut = uatt_moments(sigma,epsilon,cutoff,shift_cutoff)[0]
+        M2full = uatt_moments(sigma,epsilon,None)[0]
+        self.delta = 2*np.pi*(M2cut - M2full)
+        if correction == 'Johnson':
+            if shift_cutoff and cutoff is not None:
+                xc = cutoff/sigma
+                # the shift also acts on 0 < r < sigma
+                self.delta += -2*np.pi*epsilon*sigma**3*4.0*(xc**-12 - xc**-6)/3
+        elif correction != 'BH':
+            raise ValueError(f"Unknown correction '{correction}'. Available: BH, Johnson")
+
+    def fexc(self,rho,kT):
+        return super().fexc(rho,kT) + self.delta*rho**2
+
+    def muexc(self,rho,kT):
+        return super().muexc(rho,kT) + 2*self.delta*rho
+
+    def dpexcdrho(self,rho,kT):
+        return super().dpexcdrho(rho,kT) + 2*self.delta*rho
+
+    def d2pexcdrho2(self,rho,kT):
+        return super().d2pexcdrho2(rho,kT) + 2*self.delta
+
+" The PeTS equation of state for the LJ fluid truncated and shifted at 2.5 sigma"
+
+# Reference: Heier, M., Stephan, S., Liu, J., Chapman, W. G., Hasse, H., & Langenbach, K. (2018). Equation of state for the Lennard-Jones truncated and shifted fluid with a cut-off radius of 2.5 sigma based on perturbation theory and its applications to interfacial thermodynamics. Molecular Physics, 116(15-16), 2083-2094. https://doi.org/10.1080/00268976.2018.1447153
+apets = (0.690603404,1.189317012,1.265604153,-24.34554201,93.67300357,-157.8773415,96.93736697)
+bpets = (0.664852128,2.10733079,-9.597951213,-17.37871193,30.17506222,209.3942909,-353.2743581)
+cpets = (0.127112544,3.052785558)
+
+def PeTSdiameter(kT,sigma=1.0,epsilon=1.0):
+    return sigma*(1.0-cpets[0]*np.exp(-cpets[1]*epsilon/kT))
+
+def _polyders(coefs,x,nder=3):
+    "Value and first nder derivatives of the polynomial sum_i coefs[i]*x^i (Horner scheme)"
+    out = []
+    c = list(coefs)
+    for n in range(nder+1):
+        p = 0.0*x
+        for ci in reversed(c):
+            p = p*x + ci
+        out.append(p)
+        c = [i*ci for i,ci in enumerate(c)][1:]
+        if len(c) == 0: c = [0.0]
+    return out
+
+_binom = ((1,),(1,1),(1,2,1),(1,3,3,1))
+
+###############################################################
+class PeTSEOS(LJEOS):
+    """PeTS equation of state (Heier et al., 2018) with the same interface of LJEOS.
+
+    a_res/kT = a_hs(eta)/kT + rho*[A1(eta)/T + A2(eta)/T^2], reduced units, with
+    eta = pi*rho*d^3/6, d = 1 - c1*exp(-c2/T), a_hs/kT = (4 eta - 3 eta^2)/(1 - eta)^2,
+    A1 = -2 pi I1(eta), A2 = -pi I2(eta)/[1 + (8 eta - 2 eta^2)/(1 - eta)^4].
+    Valid only for the cut-off radius 2.5 sigma with shift.
+    """
+    def __init__(self,sigma=1.0,epsilon=1.0):
+        self.sigma = sigma
+        self.epsilon = epsilon
+        self.model = 'PeTS'
+        self.cutoff = 2.5*sigma
+        self.shift_cutoff = True
+
+    def diameter(self,kT):
+        return PeTSdiameter(kT,sigma=self.sigma,epsilon=self.epsilon)
+
+    # g = a_res/kT per particle as a function of eta, and its derivatives up to third order
+    def _gders(self,eta,kTstar,c,nder=3):
+        hs = [(4*eta-3*eta**2)/(1-eta)**2, (4-2*eta)/(1-eta)**3, (10-4*eta)/(1-eta)**4, (36-12*eta)/(1-eta)**5]
+        I1 = _polyders(apets,eta,nder)
+        I2 = _polyders(bpets,eta,nder)
+        # Q = 1/[1 + (8 eta - 2 eta^2)/(1-eta)^4] = N/D with polynomials N and D
+        N = _polyders((1.0,-4.0,6.0,-4.0,1.0),eta,nder)
+        D = _polyders((1.0,4.0,4.0,-4.0,1.0),eta,nder)
+        Q = []
+        for n in range(nder+1):
+            q = N[n]
+            for k in range(1,n+1):
+                q = q - _binom[n][k]*D[k]*Q[n-k]
+            Q.append(q/D[0])
+        g = []
+        for n in range(nder+1):
+            R = 0.0*eta   # derivative of order n of I2*Q
+            for k in range(n+1):
+                R = R + _binom[n][k]*I2[k]*Q[n-k]
+            g.append(-2*np.pi*I1[n]/kTstar - np.pi*R/kTstar**2)   # B = A1/T + A2/T^2
+        # dispersion term eta*B/c: derivative of order n is (n*B^(n-1) + eta*B^(n))/c
+        return [hs[0] + eta*g[0]/c] + [hs[n] + (n*g[n-1] + eta*g[n])/c for n in range(1,nder+1)]
+
+    def _eta(self,rho,kT):
+        kTstar = kT/self.epsilon
+        c = np.pi*(self.diameter(kT)/self.sigma)**3/6
+        return rho*self.sigma**3*c, kTstar, c
+
+    # the excess free enery density
+    def fexc(self,rho,kT):
+        eta, kTstar, c = self._eta(rho,kT)
+        g = self._gders(eta,kTstar,c,nder=0)
+        return kT*rho*g[0]
+
+    # the excess chemical potential
+    def muexc(self,rho,kT):
+        eta, kTstar, c = self._eta(rho,kT)
+        g = self._gders(eta,kTstar,c,nder=1)
+        return kT*(g[0] + eta*g[1])
+
+    # the derivative of the excess pressure
+    def dpexcdrho(self,rho,kT):
+        eta, kTstar, c = self._eta(rho,kT)
+        g = self._gders(eta,kTstar,c,nder=2)
+        return kT*(2*eta*g[1] + eta**2*g[2])
+
+    # the second derivative of the excess pressure
+    def d2pexcdrho2(self,rho,kT):
+        eta, kTstar, c = self._eta(rho,kT)
+        g = self._gders(eta,kTstar,c)
+        return kT*c*self.sigma**3*(2*g[1] + 4*eta*g[2] + eta**2*g[3])
+
 # Objective function to critical point
 def objective_cr(x,eos):
     [rho,kT] = x
@@ -221,8 +366,7 @@ def objective(x,kT,eos):
 
 # Vapor-liquid equilibrium  
 def Calculate_VaporLiquidEquilibria(eos,kTmin=0.62):
-    solcr = optimize.root(objective_cr,[0.3/eos.sigma**3,1.3*eos.epsilon], args=(eos),method='lm')
-    [rhoc,kTc] = solcr.x
+    rhoc, kTc, pc = Calculate_CriticalPoint(eos)
     kTarray = np.array([kTc])
     rhovarray = np.array([rhoc])
     rholarray = np.array([rhoc])
@@ -241,6 +385,33 @@ def Calculate_VaporLiquidEquilibria(eos,kTmin=0.62):
         p_pcsafteos=np.append(p_pcsafteos,eos.p(torch.tensor(rhol, dtype=torch.float64),kT).numpy())
     return [rhoc,kTc,np.hstack((rhovarray[::-1],rholarray)),np.hstack((kTarray[::-1],kTarray)),np.hstack((p_pcsafteos[::-1],p_pcsafteos))] 
 
+def Calculate_CriticalPoint(eos, guess=None):
+    """Critical point (rhoc, kTc, pc) from dp/drho = d2p/drho2 = 0."""
+    if guess is None:
+        guess = [0.3/eos.sigma**3, 1.2*eos.epsilon]
+    sol = optimize.root(objective_cr, guess, args=(eos), method='lm')
+    rhoc, kTc = sol.x
+    pc = float(eos.p(torch.tensor(rhoc, dtype=torch.float64), kTc))
+    return rhoc, kTc, pc
+
+def _spinodal_brackets(eos, kT, rhomax, npoints):
+    "Grid, dp/drho on it and the indices i where dp/drho changes sign between i and i+1"
+    rho = np.linspace(1e-4, rhomax, npoints)/eos.sigma**3
+    dp = eos.dpdrho(torch.tensor(rho, dtype=torch.float64), kT).numpy()
+    idx = np.where(np.sign(dp[1:]) != np.sign(dp[:-1]))[0]
+    return rho, dp, idx
+
+def Calculate_Spinodals(eos, kT, rhomax=1.1, npoints=4000):
+    """Densities where dp/drho changes sign along the isotherm kT, in increasing order.
+    Two values mean a single van der Waals loop; four or more mean multiple loops;
+    none means a supercritical isotherm. rhomax is in units of 1/sigma^3.
+    An unpaired change at the highest densities (a loss of stability that is not recovered below rhomax,
+    outside the range of validity of the equation of state) is discarded."""
+    dpdrho = lambda rho: float(eos.dpdrho(torch.tensor(rho, dtype=torch.float64), kT))
+    rho, dp, idx = _spinodal_brackets(eos, kT, rhomax, npoints)
+    idx = idx[:2*(len(idx)//2)]
+    return np.array([optimize.brentq(dpdrho, rho[i], rho[i+1]) for i in idx])
+
 def Calculate_Coexistence(eos, kT, rhomax=1.1, npoints=2000):
     """Vapor-liquid coexistence at a given temperature.
     Returns (rhov, rhol, p, mu). rhomax is in units of 1/sigma^3."""
@@ -251,27 +422,34 @@ def Calculate_Coexistence(eos, kT, rhomax=1.1, npoints=2000):
     dpdrho = lambda rho: val(eos.dpdrho, rho)
 
     # 1. spinodals: sign changes of dp/drho along the isotherm
-    rho = np.linspace(1e-4, rhomax, npoints)/eos.sigma**3
-    dp = eos.dpdrho(torch.tensor(rho, dtype=torch.float64), kT).numpy()
-    unstable = np.where(dp < 0.0)[0]
-    if unstable.size == 0:
-        raise ValueError(f"No van der Waals loop at kT = {kT}: temperature above the critical point.")
-    i1, i2 = unstable[0], unstable[-1]
-    if i1 == 0 or i2 == npoints-1:
+    rho, dp, idx = _spinodal_brackets(eos, kT, rhomax, npoints)
+    if len(idx) < 2:
+        if len(idx) == 0:
+            raise ValueError(f"No van der Waals loop at kT = {kT}: temperature above the critical point.")
         raise ValueError("Spinodal outside the density range; change rhomax.")
-    rhos_v = optimize.brentq(dpdrho, rho[i1-1], rho[i1])   # vapor spinodal (pressure maximum)
+    # an unpaired change at the highest densities bounds the liquid branch from above
+    rho_upper = rho[idx[-1]] if len(idx) % 2 == 1 else rho[-1]
+    idx = idx[:2*(len(idx)//2)]
+    if len(idx) > 2:
+        print(f"Warning: {len(idx)} spinodal points at kT = {kT}: the isotherm has more than one van der Waals loop. "
+              "The coexistence is computed between the outermost branches.")
+    i1, i2 = idx[0], idx[-1]
+    rhos_v = optimize.brentq(dpdrho, rho[i1], rho[i1+1])   # vapor spinodal (pressure maximum)
     rhos_l = optimize.brentq(dpdrho, rho[i2], rho[i2+1])   # liquid spinodal (pressure minimum)
     pmax, pmin = p(rhos_v), p(rhos_l)
 
     # 2. densities of each branch at a given pressure
     rho_tiny = 1e-14/eos.sigma**3
     rhov_of_p = lambda P: optimize.brentq(lambda r: p(r) - P, rho_tiny, rhos_v, xtol=1e-16)
-    rhol_of_p = lambda P: optimize.brentq(lambda r: p(r) - P, rhos_l, rho[-1], xtol=1e-16)
+    rhol_of_p = lambda P: optimize.brentq(lambda r: p(r) - P, rhos_l, rho_upper, xtol=1e-16)
 
     # 3. pressure at which the chemical potentials are equal
     dmu = lambda P: mu(rhol_of_p(P)) - mu(rhov_of_p(P))
     plow = max(pmin, 0.0) + 1e-8*pmax
-    phigh = pmax*(1.0 - 1e-8)
+    phigh = min(pmax, p(rho_upper))*(1.0 - 1e-8)
+    if phigh <= plow or dmu(plow)*dmu(phigh) > 0:
+        raise ValueError(f"No direct coexistence between the outermost vapor and liquid branches at kT = {kT} "
+                         f"({len(idx)} spinodal points): the equation of state is not reliable at this temperature.")
     pcoex = optimize.brentq(dmu, plow, phigh, xtol=1e-16, rtol=1e-13)
 
     rhov, rhol = rhov_of_p(pcoex), rhol_of_p(pcoex)
