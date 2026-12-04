@@ -6,7 +6,7 @@ from .aux import phi1func,dphi1dnfunc,phi2func,dphi2dnfunc, phi3func, dphi3dnfun
 # Author: Elvis do A. Soares
 # Github: @elvissoares
 # Date: 2023-02-23
-# Updated: 2026-12-02
+# Updated: 2026-12-04
 
 " The hard-Spheres equation of state"
 ###############################################################
@@ -47,25 +47,78 @@ def BHdiameter(kT,sigma=1.0,epsilon=1.0):
     kTstar = kT/epsilon
     return sigma*(1+0.2977*kTstar)/(1+0.33163*kTstar+1.0477e-3*kTstar**2)
 
-# Reference: Johnson, J. K., Zollweg, J. A., & Gubbins, K. E. (1993). The Lennard-Jones equation of state revisited. Molecular Physics, 78(3), 591–618. https://doi.org/10.1080/00268979300100411
-xljMBWR = (0.862308,2.976218,-8.402230,0.105413,-0.856458,1.582759,0.763942,1.753173,2.798e3,-4.839e-2,0.996326,-3.698e1,2.084e1,8.305e1,-9.574e2,-1.478e2,6.398e1,1.604e1,6.806e1,-2.791e3,-6.245128,-8.117e3,1.489e1,-1.059e4,-1.131607e2,-8.867771e3,-3.986982e1,-4.689270e3,2.593535e2,-2.694523e3,-7.218487e2,1.721802e2)
+" Modified Benedict-Webb-Rubin (MBWR) equation of state of the full LJ fluid"
+# Residual Helmholtz energy per particle: A_r/(N eps) = sum_i a_i(T) rho^i/i + sum_i b_i(T) G_i(rho)   (eq. 5 of Johnson et al., 1993)
+# The 32 linear parameters x_j enter a_i and b_i through the terms of Tables 5 and 6, written below as data.
+# The parameters must be used with all their digits: the terms are large (up to 1e4) and cancel each other, and a set
+# rounded to 4 significant figures (used in PyDFTlj up to 2026-12-04) shifts the liquid pressure by 0.02-0.06 and Tc from 1.313 to 1.318.
 
-# Reference: May, H.-O., & Mausbach, P. (2012). Riemannian geometry study of vapor-liquid phase equilibria and supercritical behavior of the Lennard-Jones fluid. Physical Review E, 85(3), 031201. https://doi.org/10.1103/PhysRevE.85.031201
-xljMay12 = (0.8623085097507421,2.976218765822098,-8.402230115796038,0.1054136629203555,-0.8564583828174598,1.44787318813706322,-0.310267527929454501,3.26700773856663408,4402.40210429518902,0.0165375389359225696,7.42150201869250559,-40.7967106914122298,16.4537825382141350,12.8389071227935610,-1407.06580259642897,-33.2251738947705988,17.8209627529619184,-331.646081795803070,331.495131943892488,-4399.44711295106300,-3.05878673562233238,-12849.6469455607240,9.96912508326940738,-16399.8349720621627,-256.926076715047884,-14588.020393359636,88.3082960748521799,-6417.29842088150144,121.307436784732417,-4461.88332740913756,-507.183302372831804,37.2385794546305178)
+# Johnson, J. K., Zollweg, J. A., & Gubbins, K. E. (1993). The Lennard-Jones equation of state revisited.
+# Molecular Physics, 78(3), 591-618, Table 10. https://doi.org/10.1080/00268979300100411
+JZG1993 = (
+    # x1-x5: second virial coefficient
+    0.8623085097507421, 2.976218765822098, -8.402230115796038, 0.1054136629203555, -0.8564583828174598,
+    # x6-x19: a_i coefficients (Table 5)
+    1.582759470107601, 0.7639421948305453, 1.753173414312048, 2798.291772190376, -0.048394220260857657,
+    0.9963265197721935, -36.98000291272493, 20.84012299434647, 83.05402124717285, -957.4799715203068,
+    -147.7746229234994, 63.98607852471505, 16.03993673294834, 68.05916615864377,
+    # x20-x32: b_i coefficients (Table 6)
+    -2791.293578795945, -6.245128304568454, -8116.836104958410, 14.88735559561229, -10593.46754655084,
+    -113.1607632802822, -8867.771540418822, -39.86982844450543, -4689.270299917261, 259.3535277438717,
+    -2694.523589434903, -721.8487631550215, 172.1802063863269,
+)
 
-def acoef(kTstar,model='MBWR'):
-    if model == 'MBWR':
-        xlj = xljMBWR
-    elif model == 'NewMBWR':
-        xlj = xljMay12
-    return [xlj[0]*kTstar+xlj[1]*np.sqrt(kTstar)+xlj[2]+xlj[3]/kTstar+xlj[4]/kTstar**2,xlj[5]*kTstar+xlj[6]+xlj[7]/kTstar+xlj[8]/kTstar**2,xlj[9]*kTstar+xlj[10]+xlj[11]/kTstar,xlj[12],xlj[13]/kTstar+xlj[14]/kTstar**2,xlj[15]/kTstar,xlj[16]/kTstar+xlj[17]/kTstar**2,xlj[18]/kTstar**2]
+# May, H.-O., & Mausbach, P. (2012). Riemannian geometry study of vapor-liquid phase equilibria and supercritical behavior
+# of the Lennard-Jones fluid. Physical Review E, 85(3), 031201. https://doi.org/10.1103/PhysRevE.85.031201
+MAY2012 = (
+    # x1-x5: second virial coefficient
+    0.8623085097507421, 2.976218765822098, -8.402230115796038, 0.1054136629203555, -0.8564583828174598,
+    # x6-x19: a_i coefficients (Table 5)
+    1.44787318813706322, -0.310267527929454501, 3.26700773856663408, 4402.40210429518902, 0.0165375389359225696,
+    7.42150201869250559, -40.7967106914122298, 16.4537825382141350, 12.8389071227935610, -1407.06580259642897,
+    -33.2251738947705988, 17.8209627529619184, -331.646081795803070, 331.495131943892488,
+    # x20-x32: b_i coefficients (Table 6)
+    -4399.44711295106300, -3.05878673562233238, -12849.6469455607240, 9.96912508326940738, -16399.8349720621627,
+    -256.926076715047884, -14588.020393359636, 88.3082960748521799, -6417.29842088150144, 121.307436784732417,
+    -4461.88332740913756, -507.183302372831804, 37.2385794546305178,
+)
 
-def bcoef(kTstar,model='MBWR'):
-    if model == 'MBWR':
-        xlj = xljMBWR
-    elif model == 'NewMBWR':
-        xlj = xljMay12
-    return [xlj[19]/kTstar**2+xlj[20]/kTstar**3,xlj[21]/kTstar**2+xlj[22]/kTstar**4,xlj[23]/kTstar**2+xlj[24]/kTstar**3,xlj[25]/kTstar**2+xlj[26]/kTstar**4,xlj[27]/kTstar**2+xlj[28]/kTstar**3,xlj[29]/kTstar**2+xlj[30]/kTstar**3+xlj[31]/kTstar**4]
+MBWR_PARAMETERS = {'MBWR': JZG1993, 'NewMBWR': MAY2012}
+xljMBWR, xljMay12 = JZG1993, MAY2012     # old names, kept for compatibility
+
+# Terms of Tables 5 and 6: (i, j, k) adds x_j T*^k to a_i (or b_i); indices start at 0 (a_1 -> 0, x_1 -> 0)
+A_TERMS = ((0, 0, 1), (0, 1, 0.5), (0, 2, 0), (0, 3, -1), (0, 4, -2),   # a1 = x1 T + x2 T^1/2 + x3 + x4/T + x5/T^2
+           (1, 5, 1), (1, 6, 0), (1, 7, -1), (1, 8, -2),                # a2 = x6 T + x7 + x8/T + x9/T^2
+           (2, 9, 1), (2, 10, 0), (2, 11, -1),                          # a3 = x10 T + x11 + x12/T
+           (3, 12, 0),                                                  # a4 = x13
+           (4, 13, -1), (4, 14, -2),                                    # a5 = x14/T + x15/T^2
+           (5, 15, -1),                                                 # a6 = x16/T
+           (6, 16, -1), (6, 17, -2),                                    # a7 = x17/T + x18/T^2
+           (7, 18, -2))                                                 # a8 = x19/T^2
+B_TERMS = ((0, 19, -2), (0, 20, -3),                                    # b1 = x20/T^2 + x21/T^3
+           (1, 21, -2), (1, 22, -4),                                    # b2 = x22/T^2 + x23/T^4
+           (2, 23, -2), (2, 24, -3),                                    # b3 = x24/T^2 + x25/T^3
+           (3, 25, -2), (3, 26, -4),                                    # b4 = x26/T^2 + x27/T^4
+           (4, 27, -2), (4, 28, -3),                                    # b5 = x28/T^2 + x29/T^3
+           (5, 29, -2), (5, 30, -3), (5, 31, -4))                       # b6 = x30/T^2 + x31/T^3 + x32/T^4
+
+def mbwr_parameters(model):
+    try:
+        return MBWR_PARAMETERS[model]
+    except KeyError:
+        raise ValueError(f"Unknown MBWR model '{model}'. Available: {', '.join(MBWR_PARAMETERS)}") from None
+
+def _coefficients(terms, n, x, kTstar):
+    c = [0.0]*n
+    for i, j, k in terms:
+        c[i] = c[i] + x[j]*kTstar**k
+    return c
+
+def acoef(kTstar, model='MBWR'):
+    return _coefficients(A_TERMS, 8, mbwr_parameters(model), kTstar)
+
+def bcoef(kTstar, model='MBWR'):
+    return _coefficients(B_TERMS, 6, mbwr_parameters(model), kTstar)
 
 def Gfunc(rhostar):
     gamma = 3.0
