@@ -8,6 +8,8 @@ version = "1.0.5"
 description = "A DFT package for Lennard-Jones fluids in Python"
 readme = "README.md"
 requires-python = ">=3.9"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
 
 authors = [
     {name = "Elvis Soares", email = "elvis.asoares@gmail.com"}

@@ -10,3 +10,5 @@ pydftlj/dynamics.py
 docs/_build
 docs/examples
 CLAUDE.md
+dist/
+build/
