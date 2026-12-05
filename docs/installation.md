@@ -37,6 +37,15 @@ The radial solver works in one dimension and runs on the CPU by default (`device
 
 - The adsorption examples read crystal structures with [ASE](https://ase-lib.org/) (`pip install ase`).
 - The data of the examples are CSV files in `examples/data`, read with `pandas.read_csv(path, comment="#")`; the lines starting with `#` describe each file and its source.
+- The notebooks need [Jupyter](https://jupyter.org/) (`pip install jupyter`), which is not a dependency of PyDFTlj.
+
+## Running the examples
+
+The example notebooks are not part of the PyPI package. If you installed PyDFTlj with `pip install pydftlj`, download the
+`examples/` folder from the [repository](https://github.com/elvissoares/PyDFTlj), by cloning it or as a
+[ZIP archive](https://github.com/elvissoares/PyDFTlj/archive/refs/heads/master.zip), and run the notebooks from inside
+that folder: they read their data, structures and parameters through relative paths (`data/`, `structures/`,
+`parameters/`).
 
 ## Running the tests
 

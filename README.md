@@ -96,6 +96,13 @@ The [quickstart](docs/quickstart.md) explains the order of the calls and include
 The notebooks in [`examples/`](examples) are saved with their outputs. They compare the cDFT results with the
 simulation and experimental data in [`examples/data/`](examples/data), and every data file documents its source.
 
+The examples are not part of the PyPI package. If you installed PyDFTlj with `pip install pydftlj`, download the
+`examples/` folder (clone the repository or download it as a
+[ZIP archive](https://github.com/elvissoares/PyDFTlj/archive/refs/heads/master.zip)) and run the notebooks from inside
+that folder, since they read their data, structures and parameters through relative paths (`data/`, `structures/`,
+`parameters/`). Jupyter is not a dependency of PyDFTlj (`pip install jupyter`), and the adsorption examples also need
+[ASE](https://ase-lib.org/) (`pip install ase`).
+
 | Notebook | Topic |
 |---|---|
 | [Example1-Phasediagram](examples/Example1-Phasediagram.ipynb) | Phase diagram of the LJ fluid from the equations of state |
