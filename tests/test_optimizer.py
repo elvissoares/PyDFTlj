@@ -1,7 +1,7 @@
 """Tests of the Anderson mixing step (pydftlj/optimizer.py).
 
 The least-squares problem of the Anderson step is now solved through its m x m normal equations, instead of the
-QR-based torch.linalg.lstsq of the tall N x m matrix (kept in pydftlj/optimizer_old.py). Both minimize
+QR-based torch.linalg.lstsq of the tall N x m matrix (kept in tests/optimizer_old.py). Both minimize
 || delta_force @ c - force ||^2 + lambda ||c||^2 with the same lambda, so the increments must agree.
 
 Run with:  python -m pytest tests/test_optimizer.py
@@ -11,7 +11,7 @@ import pytest
 import torch
 
 from pydftlj import optimizer as new
-from pydftlj import optimizer_old as old
+import optimizer_old as old   # reference implementation, kept next to the tests
 
 
 class _System:

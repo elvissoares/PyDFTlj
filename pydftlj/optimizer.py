@@ -1018,7 +1018,7 @@ class Anderson(Optimizer,optimizer_name="anderson"):
         is solved in double precision on the CPU.
 
         The previous implementation (QR-based lstsq of the augmented
-        N x m system) is kept in optimizer_old.py.
+        N x m system) is kept in tests/optimizer_old.py.
 
         This method recomputes all differences and dot products from the
         full history in _x_history and _force_history; step() uses the
