@@ -2,7 +2,7 @@
 # Method: grand-canonical transition-matrix Monte Carlo (EOS-TMMC); the data include metastable and unstable densities of the finite system
 # Source: NIST Lennard-Jones fluid simulation website, https://mmlapps.nist.gov/srs/LJ_PURE/eostmmc.htm
 # References: J. R. Errington, J. Chem. Phys. 118, 9915 (2003), https://doi.org/10.1063/1.1572463
-#             V. K. Shen and J. R. Errington, J. Phys. Chem. B 108, 19595 (2004)
+#             V. K. Shen and J. R. Errington, J. Phys. Chem. B 108, 19595 (2004), https://doi.org/10.1021/jp040218y
 # Columns: kT = temperature, rho = density, p = pressure, p_err = uncertainty of the pressure as given by the source
 kT,rho,p,p_err
 0.7,1.95313E-03,4.48069E-04,2.85E-07

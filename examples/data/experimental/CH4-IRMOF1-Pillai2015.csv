@@ -1,6 +1,7 @@
 # Methane adsorption in IRMOF-1 (MOF-5)
 # Reference: Pillai, Pinto, Pires, Jorge & Gomes, ACS Appl. Mater. Interfaces 7, 624-637 (2015), https://doi.org/10.1021/am506793b
 #   (DOI identified on 2026-12-05 by title, year and content; the original spreadsheet gives no DOI)
+#   The article is about IRMOF-8, but its GCMC isotherms of methane include IRMOF-1, as stated in its abstract
 # Columns: as in the original spreadsheet, with units
 # Converted on 2026-12-04 from: CH4-MOF-isotherm-Pillai2015.xls (sheet IRMOF-1)
 Pressure (kPa),Absolute adsorption (mmol/g)

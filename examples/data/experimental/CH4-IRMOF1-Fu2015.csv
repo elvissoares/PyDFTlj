@@ -1,5 +1,7 @@
 # Methane adsorption in IRMOF-1 (MOF-5)
-# Reference: Fu et al. (2015) (no DOI in the original spreadsheet)
+# Reference: Fu et al. (2015) (no DOI in the original spreadsheet; article not identified)
+#   Candidate, not confirmed: J. Fu, Y. Tian and J. Wu, AIChE J. 61, 3012 (2015), https://doi.org/10.1002/aic.14877
+#   (methane in MOFs, calibrated against simulation data; the abstract does not name IRMOF-1)
 # Columns: as in the original spreadsheet, with units
 # Converted on 2026-12-04 from: CH4-MOF-isotherm-Fu2015.xls (sheet IRMOF-1)
 Pressure (bar),Absolute adsorption (cm^3 STP/cm^3)

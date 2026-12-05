@@ -1,5 +1,6 @@
 # Methane adsorption in MOF-5 at several temperatures
-# Reference: Zhou et al. (2007) (no DOI in the original spreadsheet)
+# Reference: W. Zhou, H. Wu, M. R. Hartman and T. Yildirim, J. Phys. Chem. C 111, 16131 (2007), https://doi.org/10.1021/jp074889i
+#   (DOI identified on 2026-12-05 by authors, year and content; the original spreadsheet gives no DOI)
 # Columns: temperature, type (absolute or excess), pressure, adsorbed amount in wt%
 # Converted on 2026-12-04 from: H2andCH4-MOFandZIF-isotherm-Zhou2007.xls (sheet CH4-MOF5)
 Temperature (K),Type,Pressure (bar),Adsorption (wt%)

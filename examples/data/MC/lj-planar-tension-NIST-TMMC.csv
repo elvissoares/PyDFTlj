@@ -1,0 +1,10 @@
+# Surface tension of the planar vapor-liquid interface of the full Lennard-Jones fluid (reduced units: sigma = epsilon = kB = 1)
+# Method: grand-canonical transition-matrix Monte Carlo with lattice summation, extrapolated to infinite size
+# Source: NIST Lennard-Jones fluid simulation website, surface tension, https://mmlapps.nist.gov/srs/LJ_PURE/surface_tension.htm
+# Transcribed on 2026-12-05 from the arrays typed in Example7-LJfluid-VaporLiquidInterface.ipynb; checked on 2026-12-05 against the website:
+#   section 6b, lattice summation (LS) with rc = 3 sigma, extrapolated to infinite size (rows L = infinity at T = 0.70, 0.85, 1.10)
+# Columns: T = temperature, gamma = surface tension, gamma_err = statistical uncertainty
+T,gamma,gamma_err
+0.70,1.181,0.001
+0.85,0.8378,0.0009
+1.10,0.340,0.0025

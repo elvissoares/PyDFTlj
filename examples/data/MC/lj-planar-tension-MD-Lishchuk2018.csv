@@ -1,0 +1,12 @@
+# Surface tension of the planar vapor-liquid interface of the full Lennard-Jones fluid by molecular dynamics with long-range corrections (reduced units: sigma = epsilon = kB = 1)
+# Method: molecular dynamics; source = Mecke (Mecke et al.) or Werth (Werth et al.), as tabulated by Lishchuk and Fischer
+# Reference: S. V. Lishchuk and J. Fischer, J. Chem. Phys. 149, 091102 (2018), https://doi.org/10.1063/1.5048925
+# Reference (Werth): S. Werth, S. V. Lishchuk, M. Horsch and H. Hasse, Physica A 392, 2359 (2013), https://doi.org/10.1016/j.physa.2013.01.048
+# Transcribed on 2026-12-05 from the arrays typed in Example7-LJfluid-VaporLiquidInterface.ipynb (values not re-checked against the paper)
+# Columns: source = simulation set, T = temperature, gamma = surface tension, gamma_err = statistical uncertainty
+source,T,gamma,gamma_err
+Mecke,0.70,1.1452,0.0194
+Mecke,0.85,0.8096,0.0162
+Mecke,1.10,0.3150,0.0122
+Werth,0.70,1.150,0.004
+Werth,1.10,0.310,0.004

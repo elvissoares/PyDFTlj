@@ -1,5 +1,6 @@
 # Methane adsorption in IRMOF-1 and IRMOF-6
-# Reference: Duren et al. (2004) (no DOI in the original spreadsheet)
+# Reference: T. Duren, L. Sarkisov, O. M. Yaghi and R. Q. Snurr, Langmuir 20, 2683 (2004), https://doi.org/10.1021/la0355500
+#   (DOI identified on 2026-12-05 by authors, year and content; the original spreadsheet gives no DOI)
 # Columns: material, pressure, excess adsorption and, for IRMOF-1, the excess adsorption from simulation (Sim)
 # Converted on 2026-12-04 from: CH4-MOF-isotherm-Duren2004.xls (sheets IRMOF-1, IRMOF-6)
 Material,Pressure (atm),Excess adsorption (cm^3 STP/cm^3),Sim Excess adsorption (cm^3 STP/cm^3)

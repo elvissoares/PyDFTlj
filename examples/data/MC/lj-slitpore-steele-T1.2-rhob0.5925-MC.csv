@@ -1,5 +1,5 @@
 # Lennard-Jones fluid in slit pores with Steele 10-4-3 walls, kT = 1.2, bulk density 0.5925: density profiles (reduced units: sigma = epsilon = kB = 1)
-# Method: Gibbs-ensemble Monte Carlo
+# Method: Monte Carlo (the ensemble is not identified; an earlier label 'Gibbs-ensemble' was dropped on 2026-12-05 because the paper cited below predates that method)
 # Reference: https://doi.org/10.1063/1.439489 (as cited in the headers of the original files)
 # Columns: H = pore width, z = distance from one wall, rho = density
 # Converted on 2026-12-04 from: lj-slitpore-steele-T1.2-rhob0.5925-H1.8-GEMC.dat, lj-slitpore-steele-T1.2-rhob0.5925-H2.0-GEMC.dat, lj-slitpore-steele-T1.2-rhob0.5925-H3.0-GEMC.dat, lj-slitpore-steele-T1.2-rhob0.5925-H4.0-GEMC.dat, lj-slitpore-steele-T1.2-rhob0.5925-H7.5-GEMC.dat
