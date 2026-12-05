@@ -8,7 +8,7 @@ PyDFTlj requires Python 3.9 or later. Its dependencies are NumPy, SciPy, pandas,
 pip install pydftlj
 ```
 
-The PyPI release (1.0.3) is older than the source in the repository and does not include the radial solver.
+The current PyPI release is 1.0.5, which includes the radial solver.
 
 ## From the source
 
@@ -18,7 +18,7 @@ cd PyDFTlj
 pip install -e .
 ```
 
-The `-e` (editable) flag makes changes to the local source take effect without reinstalling.
+Installing from the source gives the development version. The `-e` (editable) flag makes changes to the local source take effect without reinstalling.
 
 ## GPU support
 

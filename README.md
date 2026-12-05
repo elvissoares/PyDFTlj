@@ -34,21 +34,21 @@ transforms in [PyTorch](https://pytorch.org), on the CPU or on a CUDA GPU.
 
 PyDFTlj needs Python 3.9 or later and depends on NumPy, SciPy, pandas, Matplotlib, SciencePlots and PyTorch.
 
-Install from the source (recommended, since it includes the radial solver):
+Install the release on PyPI:
+
+```sh
+pip install pydftlj
+```
+
+The PyPI release (1.0.5) matches this repository and includes the radial solver.
+
+Or install from the source, to follow the development version:
 
 ```sh
 git clone https://github.com/elvissoares/PyDFTlj
 cd PyDFTlj
 pip install -e .
 ```
-
-Or install the release on PyPI:
-
-```sh
-pip install pydftlj
-```
-
-The PyPI release (1.0.3) is older than the source in this repository (1.0.5) and does not include the radial solver.
 
 To run on a GPU, install PyTorch with CUDA support (see the [PyTorch installation guide](https://pytorch.org/get-started/locally/)).
 
