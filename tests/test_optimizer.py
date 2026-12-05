@@ -1,8 +1,9 @@
-"""Tests of the Anderson mixing step (pydftlj/optimizer.py).
+"""Tests of the optimizers (pydftlj/optimizer.py): the incremental Anderson history against the reference implementation
+of the class (Anderson._compute_anderson_increment), the number of residual evaluations, the energy log, the safeguard
+of the Anderson step, the tolerances and the stop of FIRE.
 
-The least-squares problem of the Anderson step is now solved through its m x m normal equations, instead of the
-QR-based torch.linalg.lstsq of the tall N x m matrix (kept in tests/optimizer_old.py). Both minimize
-|| delta_force @ c - force ||^2 + lambda ||c||^2 with the same lambda, so the increments must agree.
+The comparison with the previous QR-based implementation (tests/optimizer_old.py) was removed with that file on
+2026-12-05.
 
 Run with:  python -m pytest tests/test_optimizer.py
 """
@@ -11,7 +12,6 @@ import pytest
 import torch
 
 from pydftlj import optimizer as new
-import optimizer_old as old   # reference implementation, kept next to the tests
 
 
 class _System:
@@ -19,64 +19,6 @@ class _System:
     def __init__(self, n, dtype):
         self.state = torch.zeros(n, dtype=dtype)
         self.allowed = torch.ones(n, dtype=torch.bool)
-
-
-def _increments(n, m, regularization, dtype, seed=0):
-    g = torch.Generator().manual_seed(seed)
-    x = [torch.randn(n, generator=g, dtype=torch.float64).to(dtype) for _ in range(m + 1)]
-    f = [torch.randn(n, generator=g, dtype=torch.float64).to(dtype) for _ in range(m + 1)]
-    out = []
-    for module in (new, old):
-        opt = module.Optimizer.create('anderson', _System(n, dtype), alpha=0.1, history_size=m,
-                                      regularization=regularization)
-        opt._x_history = [v.clone() for v in x]
-        opt._force_history = [v.clone() for v in f]
-        out.append(opt._compute_anderson_increment(f[-1].clone()))
-    return out
-
-
-@pytest.mark.parametrize('m', [1, 3, 6])
-@pytest.mark.parametrize('regularization', [0.0, 1e-8, 1e-2])
-def test_increment_matches_lstsq_double(m, regularization):
-    """Double precision: same increment as the lstsq of the augmented system, to 1e-10 relative."""
-    a, b = _increments(5000, m, regularization, torch.float64)
-    assert float((a - b).abs().max()) < 1e-10*float(b.abs().max())
-
-
-@pytest.mark.parametrize('m', [1, 5])
-def test_increment_matches_lstsq_single(m):
-    """Single precision: agreement to the round-off of float32 (dot products are accumulated in double)."""
-    a, b = _increments(5000, m, 1e-8, torch.float32)
-    assert a.dtype == torch.float32
-    assert float((a - b).abs().max()) < 1e-4*float(b.abs().max())
-
-
-def test_radial_solution_unchanged():
-    """The radial test-particle problem (WBI+MMFA, kT = 2.888, rho_b = 0.85, LJ test particle) converges to the same
-    profile with both implementations, in a similar number of iterations."""
-    from pydftlj.radial import RadialDFT
-
-    def lj(r):
-        r = np.maximum(r, 1e-3)
-        return np.where(r > 5, 0.0, np.minimum(4*(r**-12 - r**-6), 1e10))
-
-    results = []
-    for module in (new, old):
-        d = RadialDFT('WBI+MMFA', verbose=False)
-        d.set_fluid_properties(cut_off=5.0)
-        d.set_geometry(12.0, 0.025)
-        d.set_external_potential(lj(d.r[:d.Nr].numpy()))
-        d.set_temperature(2.888)
-        d.set_bulk_density(0.85)
-        d.set_initial_condition('idealgas')
-        opt = module.Optimizer.create('anderson', d, alpha=0.1, history_size=5, regularization=1e-8,
-                                      start_iteration=2, atol=1e-10, rtol=1e-8, max_iter=2000)
-        opt.run()
-        assert opt.converged
-        results.append((d.rho.clone(), opt.Niter))
-    (rho_new, it_new), (rho_old, it_old) = results
-    assert float(((rho_new - rho_old)/rho_old).abs().max()) < 1e-7
-    assert abs(it_new - it_old) <= 5
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -144,10 +86,49 @@ def test_one_residual_per_iteration_and_lazy_energy(name, kwargs):
     assert all(np.isnan(e) for e in opt.energy_log[:-1])
 
 
+@pytest.mark.parametrize('name, kwargs', [('picard', dict(alpha=0.5)), ('anderson', dict(alpha=0.5, history_size=4)),
+                                          ('fire', dict(mode='abc-fire', alpha=0.1, dt=0.1))])
+def test_track_energy_gives_complete_energy_log(name, kwargs):
+    """With track_energy=True the energy is evaluated once per iteration and energy_log has no nan; the iterates are the
+    same as with the default track_energy=False (to round-off for Anderson)."""
+    runs = {}
+    for track in (False, True):
+        system = _Quadratic()
+        opt = new.Optimizer.create(name, system, atol=1e-10, rtol=1e-8, max_iter=500, track_energy=track, **kwargs)
+        opt.run()
+        runs[track] = (opt, system)
+    opt, system = runs[True]
+    assert opt.converged and opt.track_energy
+    assert system.energies == opt.Niter
+    assert len(opt.energy_log) == opt.Niter and np.all(np.isfinite(opt.energy_log))
+    assert opt.Niter == runs[False][0].Niter
+    if name == 'anderson':
+        # Anderson is not bitwise reproducible from run to run, even with the same options: two runs with
+        # track_energy=False differed in the last digit in about 1% of 300 repetitions (2026-12-05), amplified to a relative
+        # difference of about 1e-9 in error_log by the least-squares step.
+        np.testing.assert_allclose(opt.error_log, runs[False][0].error_log, rtol=1e-6)
+        np.testing.assert_allclose(opt.energy_log[-1], runs[False][0].energy_log[-1], rtol=1e-6)
+    else:
+        assert opt.error_log == runs[False][0].error_log
+        assert opt.energy_log[-1] == runs[False][0].energy_log[-1]
+
+
+def test_energy_at_last_iteration_of_a_requested_stop():
+    """When step() stops the run (FIRE after Nnegmax iterations with negative power), the energy of that last iteration is
+    evaluated, as at any other last iteration."""
+    system = _Quadratic(50)
+    opt = new.Optimizer.create('fire', system, Nnegmax=3, atol=1e-12, rtol=1e-12, max_iter=500)
+    opt.Nneg = opt.Nnegmax
+    opt.V[:] = -1e3*system.compute_force()
+    opt.run()
+    assert opt.Niter == 1 and 'negative power' in opt.stop_reason
+    assert np.isfinite(opt.energy_log[-1])
+
+
 def test_energy_logged_when_writing_a_log_file(tmp_path):
-    """With output_log=True every iteration is written to the file, so the energy is evaluated at every iteration."""
+    """With log_to_file=True every iteration is written to the file, so the energy is evaluated at every iteration."""
     system = _Quadratic()
-    opt = new.Optimizer.create('anderson', system, alpha=0.5, atol=1e-10, rtol=1e-8, output_log=True,
+    opt = new.Optimizer.create('anderson', system, alpha=0.5, atol=1e-10, rtol=1e-8, log_to_file=True,
                                log_filename=tmp_path/'opt.log')
     opt.run()
     assert system.energies == opt.Niter
@@ -247,3 +228,43 @@ def test_anderson_without_rejections_is_unchanged():
     opt.run()
     assert opt.converged and opt.rejected_steps == 0
     assert system.forces == opt.Niter + 1
+
+
+
+@pytest.mark.parametrize('atol, rtol', [(0.0, 1e-3), (-1.0, 1e-3), (-1.0, -1.0), (1e-5, -1e-3)])
+def test_invalid_tolerances_are_rejected(atol, rtol):
+    """atol must be positive (scale atol + rtol*|state| never zero) and rtol non-negative (before 2026-12-05 only
+    atol <= 0 together with rtol <= 0 was rejected, so atol = -1 was accepted)."""
+    from pydftlj.optimizer import Optimizer
+    with pytest.raises(ValueError):
+        Optimizer.create('picard', object(), atol=atol, rtol=rtol)
+
+
+@pytest.mark.parametrize('atol, rtol', [(1e-5, 0.0), (1e-8, 1e-6)])
+def test_valid_tolerances_are_accepted(atol, rtol):
+    from pydftlj.optimizer import Optimizer
+    opt = Optimizer.create('picard', object(), atol=atol, rtol=rtol)
+    assert (opt.atol, opt.rtol) == (atol, rtol)
+
+
+
+def test_fire_stops_after_nnegmax_like_anderson():
+    """FIRE stops as not converged, with the reason in stop_reason, after Nnegmax consecutive negative-power iterations
+    (it used to raise RuntimeError, while Anderson stops after max_rejections)."""
+    system = _Quadratic(50)
+    opt = new.Optimizer.create('fire', system, Nnegmax=3, atol=1e-12, rtol=1e-12, max_iter=500)
+    # Nnegmax negative-power iterations already done, and a velocity against the force: the next one exceeds the limit
+    opt.Nneg = opt.Nnegmax
+    opt.V[:] = -1e3*system.compute_force()
+    error, niter = opt.run()
+    assert not opt.converged and niter == 1
+    assert opt.stop_reason == '4 consecutive iterations with negative power (Nnegmax = 3)'
+
+
+def test_deprecated_log_option_names():
+    """output_log and logoutput still work, with a DeprecationWarning; log_to_file and verbose are the new names."""
+    with pytest.warns(DeprecationWarning):
+        opt = new.Optimizer.create('picard', _Quadratic(10), alpha=0.5, output_log=False)
+    assert opt.log_to_file is False
+    with pytest.warns(DeprecationWarning):
+        opt.run(logoutput=False)

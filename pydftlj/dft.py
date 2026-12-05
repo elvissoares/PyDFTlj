@@ -17,10 +17,11 @@ The equilibrium profile is found by an :class:`pydftlj.optimizer.Optimizer`.
 """
 
 import numpy as np
-from numpy import pi, log, round, meshgrid
-from .eos import HSEOS, LJEOS, LJcutEOS, PeTSEOS, BHdiameter, PeTSdiameter
-from .aux import w3FT, w2FT,phi1func,dphi1dnfunc,phi2func,dphi2dnfunc, phi3func, dphi3dnfunc, fmt_phi_functions, lj3dFT, uattFT_quadrature, lj_potential
+from numpy import pi, round, meshgrid
+from .eos import LJcutEOS
+from .aux import w3FT, w2FT, fmt_phi_functions, lj3dFT, uattFT_quadrature, lj_potential
 from .optimizer import Optimizer
+from .base import DFTBase
 import torch
 import pandas as pd
 
@@ -83,7 +84,7 @@ amu=1.66053906892e-27 # atomic mass unit (u)
 "           = double (float64/complex128; needed for tight tolerances and interfacial properties) "
 " Bulk properties (mu, f, p) are always evaluated in double precision. "
 
-class DFT():
+class DFT(DFTBase):
     """Classical DFT of a Lennard-Jones fluid on a 3D periodic grid.
 
     The calls follow a fixed order: the constructor, :meth:`set_gridsize` (or :meth:`set_number_of_gridpoints`),
@@ -97,7 +98,11 @@ class DFT():
         Hard-sphere functional (``'RF'``, ``'WBI'``, ``'WBII'``, ``'aRF'``, ``'aWBI'``, ``'aWBII'``), optionally followed by
         ``'+MFA'``, ``'+WDA'`` or ``'+MMFA'`` for the attractive part of the LJ potential.
     padding : bool, default False
-        Add a padding region around the box, of length set by the range of the attractive term.
+        Enlarge the grid with a padding region on both sides of the box along each direction that has extension (a planar
+        geometry is not padded along y and z), of total length set by the range of the attractive term and rounded up to an
+        even number of grid spacings. The external potential must then be given on the padded grid (the shape of
+        :attr:`X`), and the volume ``Vol`` is that of the padded grid. Meant for non-periodic potentials: it is not suited
+        to the periodic crystal of :meth:`set_geometry_from_ase`.
     device : str or None, default 'cuda'
         Torch device. ``None`` picks CUDA when available; a CUDA device falls back to the CPU, with a warning, when CUDA is
         not available.
@@ -142,13 +147,6 @@ class DFT():
     reduced units, ``sigma = epsilon = 1``.
     """
     def __init__(self,functional='WBI+MMFA',padding=False,device='cuda', verbose=True, kernel='quadrature', precision='single', lanczos=True, eos='JZG', psi=None):
-        if device is None:
-            device = 'cuda' if torch.cuda.is_available() else 'cpu'
-        elif str(device).startswith('cuda') and not torch.cuda.is_available():
-            print(f"Device '{device}' requested but CUDA is not available: using CPU.")
-            device = 'cpu'
-        self.device = torch.device(device)
-
         # Global floating-point precision of grids and fields
         if precision in ('single','float32'):
             self.precision = 'single'
@@ -159,49 +157,19 @@ class DFT():
         else:
             raise ValueError(f"Unknown precision '{precision}'. Available: single, double")
 
+        # device, functional, equation of state and attractive kernel (common to the 3D and radial solvers)
+        super().__init__(functional, device, verbose, kernel, eos, psi)
+
         # Lanczos sigma factor on the weight functions (FMT, WDA and the two-Yukawa kernel)
         self.lanczos = bool(lanczos)
-
-        self.functional = functional
         self.padding = padding
-        if '+' in self.functional:
-            self.fmtfunctional, self.ljfunctional = self.functional.split('+')
-        else:
-            self.fmtfunctional = self.functional
-            self.ljfunctional = None
 
-        # Bulk equation of state of the WDA and MMFA functionals
-        if eos not in ('JZG','JZG-Johnson','JZG-BH','PeTS'):
-            raise ValueError(f"Unknown eos '{eos}'. Available: JZG, JZG-Johnson, JZG-BH, PeTS")
-        self.eos = eos
-        if self.ljfunctional == 'WDA':
-            # radius of the weight function in units of d: 1.3862 (Sauer & Gross) or 1.21 (Heier et al., PeTS)
-            self.psi = psi if psi is not None else (1.21 if self.eos == 'PeTS' else 1.3862)
-
-        # Fourier transform of the attractive potential
-        if kernel not in ('quadrature','yukawa'):
-            raise ValueError(f"Unknown kernel '{kernel}'. Available kernels: quadrature, yukawa")
-        self.kernel = kernel   # as requested by the user
-        self.rtail = 10.0      # in units of sigma: beyond it the full LJ potential is transformed analytically (quadrature kernel)
-        if self.ljfunctional == 'MFA':
-            self.uatt_kernel = 'yukawa'   # WCA split only exists in the two-Yukawa map
-        elif self.ljfunctional == 'MMFA':
-            self.uatt_kernel = self.kernel
-        else:
-            self.uatt_kernel = None       # no mean-field term
-            
         # ensemble: grand canonical by default; see set_number_of_particles
         self.fixedN = False
         self.Ntarget = None
 
-        self.verbose = verbose
         if self.verbose:
             self._print_header()
-
-    # Print only when verbose=True (warnings use print directly and are always shown)
-    def _log(self, *args, **kwargs):
-        if self.verbose:
-            print(*args, **kwargs)
 
     def _print_header(self):
         fmt_names = {'RF': 'Rosenfeld', 'WBI': 'White Bear I', 'WBII': 'White Bear II',
@@ -272,32 +240,7 @@ class DFT():
         self.delta = np.zeros(3,dtype=self.npdtype)
         self.delta[:] = self.gridsize
 
-    # Method to Set the Fluid Properties by user
-    def set_fluid_properties(self,sigma=1.0,epsilon=1.0,mass=1.0,cut_off=None,shift_cutoff=False,D = 1.0):
-        """Set the parameters of the fluid.
-
-        Parameters
-        ----------
-        sigma : float, default 1.0
-            LJ diameter.
-        epsilon : float, default 1.0
-            LJ well depth.
-        mass : float, default 1.0
-            Molecular mass (used for the de Broglie wavelength in the adsorption isotherms).
-        cut_off : float or None, default None
-            Cut-off radius of the LJ potential; ``None`` uses the full potential.
-        shift_cutoff : bool, default False
-            Shift the potential to zero at the cut-off.
-        D : float, default 1.0
-            Diffusion coefficient (not used by the equilibrium solvers).
-        """
-        self.sigma = sigma
-        self.epsilon = epsilon
-        self.mff = mass
-        self.rcut = cut_off
-        self.shift_cutoff = shift_cutoff
-        self.D = D
-
+    def _report_fluid_properties(self):
         self._log('--- Fluid properties ---')
         self._log(f"sigma         : {self.sigma}")
         self._log(f"epsilon       : {self.epsilon}")
@@ -426,22 +369,28 @@ class DFT():
         self._define_geometry()
 
     def _define_geometry(self):
+        # number of points of the box from the rounded ratio: np.arange with a float step may return one point more or less
+        extent = (self.xmax-self.xmin, self.ymax-self.ymin, self.zmax-self.zmin)
+        n0 = [max(1, int(round(float(L)/float(d)))) for L, d in zip(extent, self.delta)]
+
+        # padding: extra points on both sides of the box, only along the directions that have extension (an axis with one
+        # point, as in a planar geometry, is not padded). The padding is a whole, even number of grid spacings, so that the
+        # points of the box stay on the grid and the box stays centred in the padded grid.
         self.padding_length = np.zeros(3,dtype=self.npdtype)
-        # If padding is necessary
-        if self.padding: 
-            if self.ljfunctional == 'MMFA': self.padding_length[:] = 2*(self.rcut if self.rcut is not None else self.rtail*self.sigma)
-            elif self.ljfunctional == 'WDA': self.padding_length[:] = 2*self.psi*self.sigma
-            else: self.padding_length[:] = self.sigma
+        if self.padding:
+            if self.ljfunctional == 'MMFA': length = 2*(self.rcut if self.rcut is not None else self.rtail*self.sigma)
+            elif self.ljfunctional == 'WDA': length = 2*self.psi*self.sigma
+            else: length = self.sigma
+            for axis in range(3):
+                if n0[axis] > 1:
+                    half = int(np.ceil(length/(2*float(self.delta[axis])) - 1e-9))
+                    self.padding_length[axis] = 2*half*float(self.delta[axis])
+        n = [n0[axis] + int(round(float(self.padding_length[axis])/float(self.delta[axis]))) for axis in range(3)]
 
-        self.Lgrid = (self.xmax-self.xmin + self.padding_length[0],self.ymax-self.ymin+ self.padding_length[1],self.zmax-self.zmin+ self.padding_length[2])
-
-        # number of points from the rounded ratio: np.arange with a float step may return one point more or less
-        nx = max(1, int(round(float(self.xmax-self.xmin)/float(self.delta[0]))))
-        ny = max(1, int(round(float(self.ymax-self.ymin)/float(self.delta[1]))))
-        nz = max(1, int(round(float(self.zmax-self.zmin)/float(self.delta[2]))))
-        self.x = self.xmin + float(self.delta[0])*np.arange(nx) - 0.5*self.padding_length[0]
-        self.y = self.ymin + float(self.delta[1])*np.arange(ny) - 0.5*self.padding_length[1]
-        self.z = self.zmin + float(self.delta[2])*np.arange(nz) - 0.5*self.padding_length[2]
+        self.Lgrid = tuple(float(extent[axis]) + float(self.padding_length[axis]) for axis in range(3))
+        self.x = self.xmin + float(self.delta[0])*np.arange(n[0]) - 0.5*self.padding_length[0]
+        self.y = self.ymin + float(self.delta[1])*np.arange(n[1]) - 0.5*self.padding_length[1]
+        self.z = self.zmin + float(self.delta[2])*np.arange(n[2]) - 0.5*self.padding_length[2]
 
         self.X,self.Y,self.Z = meshgrid(self.x,self.y,self.z,indexing ='ij')
         self.dV = self.delta[0]*self.delta[1]*self.delta[2]
@@ -503,7 +452,7 @@ class DFT():
         self._log(f"Memory        : {npoints*self.Vext_raw.element_size()/1024**2:.1f} MB per real field, {2*npoints*self.Vext_raw.element_size()/1024**2:.1f} MB per complex field ({self.precision} precision)")
         if hasattr(self, 'sigma'):
             self._log(f"Resolution    : {self.sigma/float(max(self.delta)):.1f} gridpoints per sigma (coarsest direction)")
-        extents = (self.xmax-self.xmin, self.ymax-self.ymin, self.zmax-self.zmin)
+        extents = tuple(L + p for L, p in zip((self.xmax-self.xmin, self.ymax-self.ymin, self.zmax-self.zmin), self.padding_length))
         for name, L, d, n in zip('xyz', extents, self.delta, self.Ngrid):
             if abs(n*d - L) > 1e-3*d:
                 print(f"Warning: {name}-axis has {n} points x delta = {n*d:.5f}, different from the axis length {L:.5f}.")
@@ -522,17 +471,7 @@ class DFT():
         self._update_allowed()
 
         #  Defining the Equation of States
-        self.hseos = HSEOS(sigma=self.d,model=self.fmtfunctional)
-        if self.eos == 'PeTS':
-            self.ljeos = PeTSEOS(sigma=self.sigma,epsilon=self.epsilon)
-            if self.ljfunctional in ('WDA','MMFA') and (self.rcut is None or not self.shift_cutoff or abs(self.rcut/self.sigma-2.5) > 1e-8):
-                print("Warning: the PeTS EoS describes the LJ fluid truncated and shifted at 2.5 sigma; set cut_off=2.5*sigma and shift_cutoff=True.")
-        elif self.eos in ('JZG-Johnson','JZG-BH') and self.rcut is not None:
-            self.ljeos = LJcutEOS(sigma=self.sigma,epsilon=self.epsilon,cutoff=self.rcut,shift_cutoff=self.shift_cutoff,correction=self.eos.split('-')[1])
-        else:
-            self.ljeos = LJEOS(sigma=self.sigma,epsilon=self.epsilon)
-            if self.eos in ('JZG-Johnson','JZG-BH') and self.ljfunctional in ('WDA','MMFA'):
-                print(f"Warning: eos='{self.eos}' requested without a cut-off; using the full LJ equation of state.")
+        self._create_eos()
 
         # creating arrays
         self.rho = torch.zeros(tuple(self.Ngrid),dtype=self.dtype, device=self.device)
@@ -547,7 +486,7 @@ class DFT():
         self.mu_hat = torch.empty_like(self.rho_hat, device=self.device)
         
         self.c1 = torch.zeros_like(self.rho, device=self.device)
-        self.c1_hat = torch.empty_like(self.rho_hat, device=self.device)
+        self.c1hs_hat = torch.empty_like(self.rho_hat, device=self.device)
         self.c1hs = torch.zeros_like(self.rho, device=self.device)
         self.c1att = torch.zeros_like(self.rho, device=self.device)
 
@@ -631,51 +570,6 @@ class DFT():
             print("Warning: no allowed gridpoints; check the external potential.")
 
              
-    def set_temperature(self,kT=1.0):
-        """Set the temperature and build the weight functions and fields.
-
-        The hard-sphere diameter is the Barker-Henderson diameter for the LJ functionals (the PeTS diameter with
-        ``eos='PeTS'``) and ``sigma`` for pure hard spheres. The region where the fluid is allowed, ``kT*Vext < 36.8 kT``, is
-        defined here, so the external potential must be set before.
-
-        Parameters
-        ----------
-        kT : float, default 1.0
-            Temperature in energy units.
-        """
-        self.kT = kT
-        self.beta = 1/self.kT
-
-        if self.ljfunctional != None:
-            if self.eos == 'PeTS' and self.ljfunctional in ('WDA','MMFA'):
-                self.d = PeTSdiameter(self.kT,sigma=self.sigma,epsilon=self.epsilon)
-            else:
-                self.d = BHdiameter(self.kT,sigma=self.sigma,epsilon=self.epsilon)
-        else: self.d = self.sigma
-        
-        self._create_system()
-        
-        
-    def set_bulk_density(self,rhob,verbose=None):
-        """Grand canonical ensemble: set the bulk density and compute the bulk properties.
-
-        The chemical potential ``mu``, the free-energy density ``f`` and the pressure ``pb`` of the bulk fluid follow from
-        the same functional in its homogeneous limit.
-
-        Parameters
-        ----------
-        rhob : float
-            Bulk density.
-        verbose : bool or None, default None
-            Print the bulk properties; ``None`` follows the ``verbose`` option of the constructor.
-        """
-        self.rhob = rhob 
-        self._calculate_bulk_properties()
-        # verbose=None follows self.verbose; pass verbose=False inside loops
-        if (self.verbose if verbose is None else verbose):
-            self.get_fluid_density_information()
-
-    
     def set_number_of_particles(self,N=None):
         """Canonical ensemble: minimize the free energy at a fixed number of particles.
 
@@ -707,43 +601,14 @@ class DFT():
         N = torch.sum(self.rho[a])*self.dV
         self.mu = self.kT*float(torch.sum(self.rho[a]*(self.lnrho[a] - self.c1[a] + self.beta*self.Vext[a]))*self.dV/N)
 
-    def _calculate_bulk_properties(self):
-        # Ideal Gas
-        self.fid = self.kT*self.rhob*(np.log(self.rhob)-1.0)
-        self.muid = self.kT*log(self.rhob)
-
-        # bulk properties are always evaluated in double precision
-        rhob = torch.tensor(self.rhob, dtype=torch.float64)
-
-        # Hard-Spheres
-        self.fhs  = self.kT*self.hseos.betaf(rhob).item()
-        self.muhs = self.kT*self.hseos.betamu(rhob).item()
-
-        # Lennard-Jones 
-        if self.ljfunctional == 'WDA' or self.ljfunctional == 'MMFA':
-            self.fatt = self.ljeos.fexc(rhob,self.kT).item() - self.kT*self.hseos.betaf(rhob).item()
-            self.muatt = self.ljeos.muexc(rhob,self.kT).item() - self.kT*self.hseos.betamu(rhob).item()
-        elif self.ljfunctional == 'MFA':
-            self.fatt = 0.5*self.rhob**2*float(self.amft.real)
-            self.muatt = self.rhob*float(self.amft.real)
-        else:
-            self.fatt = 0.0
-            self.muatt = 0.0
-
-        self.fexc = self.fhs + self.fatt
-        self.muexc = self.muhs + self.muatt
-
-        self.f = self.fid + self.fexc
-        self.mu = self.muid + self.muexc
-        # bulk pressure from the Gibbs-Duhem relation, p = mu*rho - f
-        self.pb = self.mu*self.rhob - self.f
-
     def calculate_external_potential_lj(self,forcefield_path=None):
 
         """External potential of a solid from LJ interactions with its atoms.
 
         Sums the LJ potential between the fluid and every atom of the structure given to :meth:`set_geometry_from_ase`, with
-        the Lorentz-Berthelot combination rules and periodic images, and sets it with :meth:`set_external_potential`. It also
+        the Lorentz-Berthelot combination rules and the minimum image of the cell, and sets it with
+        :meth:`set_external_potential`. The cut-off is that of the fluid (``cut_off`` of :meth:`set_fluid_properties`, an
+        absolute distance); without one the full LJ potential of the nearest image is used. It also
         computes the potential of helium in the solid, used for the pore volume (helium pycnometry).
 
         Parameters
@@ -801,10 +666,21 @@ class DFT():
 
         Parameters
         ----------
-        Vext : numpy.ndarray
-            External potential on the grid, with the shape of :attr:`X`. ``numpy.inf`` is allowed (hard walls).
+        Vext : array_like
+            External potential on the grid, with the shape of :attr:`X` (or broadcastable to it). ``numpy.inf`` is allowed
+            (hard walls).
+
+        Raises
+        ------
+        ValueError
+            If the shape is not compatible with the grid.
         """
-        self.Vext_raw[:] = torch.from_numpy(Vext).to(self.device)
+        V = np.asarray(Vext, dtype=np.float64)
+        try:
+            V = np.broadcast_to(V, tuple(self.Vext_raw.shape))
+        except ValueError:
+            raise ValueError(f"Vext has shape {V.shape}, not compatible with the grid shape {tuple(self.Vext_raw.shape)}.") from None
+        self.Vext_raw[:] = torch.from_numpy(np.array(V)).to(self.device)     # np.array: a writable copy
         self._log(f"Vext range    : [{float(self.Vext_raw.min()):.4e}, {float(self.Vext_raw.max()):.4e}]")
         if hasattr(self, 'kT'):
             print("Warning: external potential set after set_temperature; call set_temperature again to update the allowed region.")
@@ -836,10 +712,17 @@ class DFT():
         axis : int, default 0
             Direction normal to the slab.
 
+        Raises
+        ------
+        ValueError
+            For an unknown model, or ``'sphere'`` or ``'slab'`` without ``rho_in`` and ``rho_out``.
+
         Notes
         -----
         In the canonical ensemble the profile is rescaled to ``N``.
         """
+        if model not in ('bulk','idealgas','sphere','slab'):
+            raise ValueError(f"Unknown initial condition '{model}'. Available: bulk, idealgas, sphere, slab")
         self.rho[:] = 1e-16
         if model == 'bulk': self.rho[self.allowed] = self.Ntarget/self.Vol if (self.fixedN and not hasattr(self,'rhob')) else self.rhob
         elif model == 'idealgas': self.rho[self.allowed] = self.rhob*torch.exp(-self.beta*self.Vext[self.allowed])
@@ -892,8 +775,6 @@ class DFT():
         self._log(f"mu            : {self.mu:.6f}" + (" (Lagrange multiplier at fixed N)" if self.fixedN else ""))
         self._log(f"Omega         : {float(self.Omega):.6e}")
         self._log(f"max(n3)       : {float(self.n3.max()):.4f}")
-        if model not in ('bulk','idealgas','sphere','slab'):
-            print(f"Warning: unknown initial condition model '{model}'; density left at 1e-16.")
 
     def radial_profile(self,center=None,dr=None,rmax=None):
         """Spherical average of the density around a point.
@@ -937,16 +818,6 @@ class DFT():
         """Print the setup of the functional, device and precision."""
         self._print_header()
             
-    def get_fluid_density_information(self):
-        """Print the bulk properties: density, packing fraction, chemical potential, free-energy density and pressure."""
-        print('--- Bulk fluid ---')
-        print(f"rho_b         : {self.rhob:.6e}")
-        print(f"rho_b sigma^3 : {self.rhob*self.sigma**3:.6f}")
-        print(f"packing eta   : {pi*self.rhob*self.d**3/6:.6f}")
-        print(f"mu            : {self.mu:.6f}  (id {self.muid:.6f}, hs {self.muhs:.6f}, att {self.muatt:.6f}; ideal part without the de Broglie term)")
-        print(f"f             : {self.f:.6e}  (id {self.fid:.6e}, hs {self.fhs:.6e}, att {self.fatt:.6e})")
-        print(f"pressure      : {self.pb:.6e}  (p = mu*rho - f; ideal gas value {self.kT*self.rhob:.6e})")
-
     def update_system(self):
         """Recompute the weighted densities and the one-body direct correlation ``c1`` from the current density.
 
@@ -1078,11 +949,11 @@ class DFT():
         # dPhi/dn0 /(pi d^2) + dPhi/dn1 /(2 pi d) + dPhi/dn2: the coefficients of w2
         S2 = self.phi1/(pi*d**2) + self.n2*self.phi2/(2*pi*d) + dPhidn2
 
-        self.c1_hat[:] = -self.fft(S2)*self.w2_hat - self.fft(dPhidn3)*self.w3_hat
-        self.c1_hat[:] += (self.fftv(dPhidn2vec)*self.w2vec_hat).sum(dim=0)
+        self.c1hs_hat[:] = -self.fft(S2)*self.w2_hat - self.fft(dPhidn3)*self.w3_hat
+        self.c1hs_hat[:] += (self.fftv(dPhidn2vec)*self.w2vec_hat).sum(dim=0)
         del S2, dPhidn2, dPhidn3, dPhidn2vec, n2vec2, n1n2
 
-        self.c1hs[:] = self.ifft(self.c1_hat)
+        self.c1hs[:] = self.ifft(self.c1hs_hat)
 
         if self.ljfunctional == 'WDA':
             self.mu_hat[:] =  self.fft(self.ljeos.muexc(self.rhobar,self.kT) - self.kT*self.hseos.betamu(self.rhobar))
@@ -1093,7 +964,7 @@ class DFT():
         elif self.ljfunctional == 'MFA':
             self.c1att[:] = -self.beta*self.uint
 
-        # c1_hat holds the transform of the hard-sphere part only
+        # c1hs_hat holds the transform of the hard-sphere part only
         self.c1[:] = self.c1hs + self.c1att
 
     # To use with optimizer
@@ -1213,7 +1084,7 @@ class DFT():
             start_iteration=2,
             atol=1e-8,rtol=1e-4,
             max_iter=10000,
-            output_log=True,
+            log_to_file=True,
         )
 
         print(
@@ -1269,7 +1140,7 @@ class DFT():
 
                 optimizer.reset()
 
-                error, iterations = optimizer.run(logoutput=False,log_interval=10)
+                error, iterations = optimizer.run(verbose=False,log_interval=10)
 
                 total_iterations += iterations
                 final_error = error

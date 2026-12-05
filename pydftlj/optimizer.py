@@ -17,6 +17,7 @@ algorithms are added by subclassing :class:`Optimizer` with ``optimizer_name='na
 from __future__ import annotations
 
 import math
+import warnings
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, TextIO
@@ -35,15 +36,19 @@ class Optimizer(ABC):
     system : object
         System with ``state``, ``allowed``, ``compute_force()``, ``compute_energy()`` and ``apply_update()``.
     atol : float, default 1e-5
-        Absolute tolerance used to scale the residual.
+        Absolute tolerance used to scale the residual; must be positive, so that the scale ``atol + rtol*abs(state)`` never
+        vanishes (the state ``ln rho`` is zero where ``rho = 1``).
     rtol : float, default 1e-3
-        Relative tolerance used to scale the residual.
+        Relative tolerance used to scale the residual; must be non-negative.
     max_iter : int, default 9999
         Maximum number of iterations.
-    output_log : bool, default False
-        Write the log of every iteration to a file.
+    log_to_file : bool, default False
+        Write the log of every iteration to the file ``log_filename``. ``output_log`` is a deprecated alias.
     log_filename : str or pathlib.Path, default 'optimizer.log'
         Path of the log file.
+    track_energy : bool, default False
+        Evaluate the energy at every iteration, so that ``energy_log`` is complete. By default the energy, which the
+        algorithms do not use, is evaluated only at the logged iterations and at the last one.
 
     Attributes
     ----------
@@ -56,15 +61,16 @@ class Optimizer(ABC):
     stop_reason : str or None
         Why the last run stopped.
     energy_log : list of float
-        Energy at each iteration. The energy is not needed by the algorithms and is evaluated only at the iterations that
-        are logged (terminal or file) and at the last one; the other entries are ``nan``.
+        Energy at each iteration. With ``track_energy=False`` (default) the energy is evaluated only at the iterations
+        that are logged (terminal or file) and at the last one, and the other entries are ``nan``; with
+        ``track_energy=True`` every entry is evaluated.
     error_log : list of float
         Error at each iteration.
 
     Raises
     ------
     ValueError
-        If both tolerances are not positive, or ``max_iter < 1``.
+        If ``atol <= 0``, ``rtol < 0`` or ``max_iter < 1``.
     """
 
     _registry: dict[str, type["Optimizer"]] = {}
@@ -87,9 +93,15 @@ class Optimizer(ABC):
         if optimizer_name is not None:
             Optimizer._registry[optimizer_name.lower()] = cls
 
-    def __init__(self, system, *, atol: float = 1.0e-5, rtol: float = 1.0e-3, max_iter: int = 9999, output_log: bool = False, log_filename: str | Path = "optimizer.log") -> None:
-        if atol <= 0.0 and rtol <= 0.0:
-            raise ValueError("atol and rtol must be positive non-zero values.")
+    def __init__(self, system, *, atol: float = 1.0e-5, rtol: float = 1.0e-3, max_iter: int = 9999, log_to_file: bool = False, log_filename: str | Path = "optimizer.log", track_energy: bool = False, output_log: bool | None = None) -> None:
+        if output_log is not None:
+            warnings.warn("output_log is deprecated; use log_to_file.", DeprecationWarning, stacklevel=3)
+            log_to_file = output_log
+
+        if atol <= 0.0:
+            raise ValueError("atol must be positive (it keeps the scale atol + rtol*|state| of the error above zero).")
+        if rtol < 0.0:
+            raise ValueError("rtol must be non-negative.")
 
         if max_iter < 1:
             raise ValueError("max_iter must be at least 1.")
@@ -100,8 +112,9 @@ class Optimizer(ABC):
         self.rtol = float(rtol)
         self.max_iter = int(max_iter)
 
-        self.output_log = bool(output_log)
+        self.log_to_file = bool(log_to_file)
         self.log_filename = Path(log_filename)
+        self.track_energy = bool(track_energy)
 
         self.error = float("inf")
         self.Niter = 0
@@ -356,7 +369,7 @@ class Optimizer(ABC):
         The log file is overwritten at the beginning of each run.
         """
 
-        if not self.output_log:
+        if not self.log_to_file:
             return
 
         parent = self.log_filename.parent
@@ -519,15 +532,16 @@ class Optimizer(ABC):
 
         self._reset_method()
 
-    def run(self,*,logoutput: bool = False,log_interval: int = 50) -> tuple[float, int]:
+    def run(self,*,verbose: bool = False,log_interval: int = 50,logoutput: bool | None = None) -> tuple[float, int]:
         """Iterate until convergence or ``max_iter``.
 
         Parameters
         ----------
-        logoutput : bool, default False
-            Print the progress to the terminal.
+        verbose : bool, default False
+            Print the progress to the terminal (as the ``verbose`` option of the solvers). ``logoutput`` is a deprecated
+            alias.
         log_interval : int, default 50
-            Iterations between terminal messages. With ``output_log=True`` every iteration is written to the log file,
+            Iterations between terminal messages. With ``log_to_file=True`` every iteration is written to the log file,
             whatever this interval.
 
         Returns
@@ -543,6 +557,10 @@ class Optimizer(ABC):
             If ``log_interval < 1``.
         """
 
+        if logoutput is not None:
+            warnings.warn("logoutput is deprecated; use verbose.", DeprecationWarning, stacklevel=2)
+            verbose = logoutput
+
         if log_interval < 1:
             raise ValueError("log_interval must be at least 1.")
 
@@ -557,7 +575,7 @@ class Optimizer(ABC):
         self._open_log()
 
         try:
-            self._write_log_header(terminal=logoutput)
+            self._write_log_header(terminal=verbose)
 
             self._force_cache = None
             self._step_force = None
@@ -593,7 +611,7 @@ class Optimizer(ABC):
                 )
 
                 print_iteration = (
-                    logoutput
+                    verbose
                     and (
                         iteration <= 5
                         or iteration % log_interval == 0
@@ -601,9 +619,11 @@ class Optimizer(ABC):
                     )
                 )
 
-                # The energy is only logged: it is evaluated at the iterations written to the terminal or to the file
-                # (every iteration with output_log=True) and at the last one.
-                if print_iteration or self._log_file is not None or last_iteration:
+                # The energy is only logged: it is evaluated at every iteration with track_energy=True, otherwise at the
+                # iterations written to the terminal or to the file (every iteration with log_to_file=True) and at the
+                # last one (including a stop requested by step()).
+                if (self.track_energy or print_iteration or self._log_file is not None or last_iteration
+                        or self._stop_request is not None):
                     energy_value = self._to_float(self.system.compute_energy())
                 else:
                     energy_value = float("nan")
@@ -619,7 +639,7 @@ class Optimizer(ABC):
                     )
 
                     # Every iteration is written to the file when
-                    # output_log=True.
+                    # log_to_file=True.
                     self._write_message(
                         status,
                         terminal=print_iteration,
@@ -642,7 +662,7 @@ class Optimizer(ABC):
 
                     self._write_message(
                         message,
-                        terminal=logoutput,
+                        terminal=verbose,
                     )
 
                     break
@@ -662,7 +682,7 @@ class Optimizer(ABC):
 
                     self._write_message(
                         message,
-                        terminal=logoutput,
+                        terminal=verbose,
                     )
 
                     break
@@ -671,7 +691,7 @@ class Optimizer(ABC):
                     self.stop_reason = self._stop_request
                     self._write_message(
                         f"Optimization stopped at iteration {iteration}: {self._stop_request}.",
-                        terminal=logoutput,
+                        terminal=verbose,
                     )
                     break
 
@@ -687,7 +707,7 @@ class Optimizer(ABC):
 
                 self._write_message(
                     message,
-                    terminal=logoutput,
+                    terminal=verbose,
                 )
 
             self._write_message(
@@ -748,7 +768,7 @@ class Optimizer(ABC):
                     f"{type(exception).__name__}: "
                     f"{exception}"
                 ),
-                terminal=logoutput,
+                terminal=verbose,
             )
 
             raise
@@ -1018,7 +1038,8 @@ class Anderson(Optimizer,optimizer_name="anderson"):
         is solved in double precision on the CPU.
 
         The previous implementation (QR-based lstsq of the augmented
-        N x m system) is kept in tests/optimizer_old.py.
+        N x m system) is in the git history (tests/optimizer_old.py,
+        removed on 2026-12-05).
 
         This method recomputes all differences and dot products from the
         full history in _x_history and _force_history; step() uses the
@@ -1164,7 +1185,8 @@ class FIRE(
     Ndelay : int, default 5
         Iterations with positive power before the time step can grow.
     Nnegmax : int, default 2000
-        Largest number of consecutive iterations with negative power.
+        Largest number of consecutive iterations with negative power; beyond it the run stops as not converged, with the
+        reason in ``stop_reason`` (as :class:`Anderson` after ``max_rejections``).
     finc : float, default 1.1
         Growth factor of the time step.
     fdec : float, default 0.5
@@ -1342,10 +1364,10 @@ class FIRE(
                 self.Nneg += 1
 
                 if self.Nneg > self.Nnegmax:
-                    raise RuntimeError(
-                        "FIRE reached the maximum "
-                        "number of consecutive "
-                        "negative-power iterations."
+                    # stop the run as not converged, as Anderson does after max_rejections (no exception)
+                    self._stop_request = (
+                        f"{self.Nneg} consecutive iterations "
+                        f"with negative power (Nnegmax = {self.Nnegmax})"
                     )
 
                 self.dt = max(

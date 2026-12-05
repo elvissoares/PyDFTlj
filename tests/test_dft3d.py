@@ -9,6 +9,9 @@ The reference for the weighted densities is the full complex transform used befo
 direct correlation function is checked against the numerical functional derivative of the discrete excess free energy,
 c1(r_i) = -beta dF_exc/drho_i / dV, which holds exactly on the grid because the convolutions are discrete adjoints.
 
+Also (2026-12-05): the padding enlarges the grid, and invalid input (functional, initial condition, external potential)
+is rejected with a ValueError, as in the radial solver.
+
 Run with:  python -m pytest tests/test_dft3d.py
 """
 import numpy as np
@@ -111,3 +114,101 @@ def test_energies_follow_the_state():
     assert float(dft.Omega) == omega0 and float(dft.F) == f0
     assert float(dft.F) == float(dft.Fid) + float(dft.Fexc)
     assert float(dft.Fexc) == float(dft.Fhs) + float(dft.Flj)
+
+
+# ---------------------------------------------------------------- padding and input validation
+def _padded(lengths, gridsize=0.1, cut_off=2.5):
+    dft = DFT(functional='WBI+MMFA', padding=True, device='cpu', precision='double', lanczos=False, verbose=False)
+    dft.set_fluid_properties(sigma=1.0, epsilon=1.0, cut_off=cut_off)
+    dft.set_gridsize(gridsize)
+    dft.set_geometry(lengths=lengths)
+    return dft
+
+
+def test_padding_enlarges_the_grid():
+    """The padding (2*cut-off for MMFA) adds points on both sides: the grid, the volume and the volume element agree,
+    and the points of the box stay on the grid (the first point of the box is at index padding/2)."""
+    dft = _padded((4.0, 4.0, 4.0))
+    assert tuple(dft.Ngrid) == (90, 90, 90)
+    assert np.allclose(dft.padding_length, 5.0)
+    assert np.isclose(np.prod(dft.Ngrid)*dft.dV, dft.Vol)
+    assert np.isclose(dft.Vol, 9.0**3)
+    assert abs(dft.x[25] - 0.0) < 1e-12 and abs(dft.x[0] + 2.5) < 1e-12
+    assert dft.X.shape == tuple(dft.Ngrid)
+
+
+def test_padding_leaves_a_planar_direction_alone():
+    """Directions with one grid point (planar geometry) are not padded."""
+    dft = _padded(4.0)
+    assert tuple(dft.Ngrid) == (90, 1, 1)
+    assert dft.padding_length[1] == 0.0 and dft.padding_length[2] == 0.0
+    assert np.isclose(dft.Vol, 9.0*dft.delta[1]*dft.delta[2])
+
+
+def test_padding_with_uniform_fluid_is_a_fixed_point():
+    dft = _padded((2.0, 2.0, 2.0), gridsize=0.2)
+    dft.set_temperature(1.5)
+    dft.set_bulk_density(0.5, verbose=False)
+    dft.set_initial_condition('bulk')
+    assert float(dft.compute_force().abs().max()) < 1e-9
+    assert abs(float(dft.Nabs) - 0.5*dft.Vol) < 1e-9*dft.Vol
+
+
+def test_no_padding_keeps_the_box():
+    dft = DFT(functional='WBI+MMFA', device='cpu', precision='double', verbose=False)
+    dft.set_fluid_properties(cut_off=2.5)
+    dft.set_gridsize(0.1)
+    dft.set_geometry(lengths=(3.0, 3.0, 3.0))
+    assert tuple(dft.Ngrid) == (30, 30, 30) and np.isclose(dft.Vol, 27.0)
+
+
+@pytest.mark.parametrize('name', ['XYZ', 'WBI+MFT', 'WBI+', 'WBI+MMFA+WDA'])
+def test_unknown_functional_is_rejected(name):
+    with pytest.raises(ValueError):
+        DFT(functional=name, device='cpu', verbose=False)
+
+
+def test_unknown_initial_condition_is_rejected_and_leaves_the_state():
+    dft = _system('WBI+MMFA', (2.4, 2.4, 2.4), False)
+    rho0 = dft.rho.clone()
+    with pytest.raises(ValueError):
+        dft.set_initial_condition(model='sphre')
+    assert torch.equal(dft.rho, rho0)
+
+
+def test_external_potential_accepts_array_like_and_checks_the_shape():
+    dft = DFT(functional='WBI', device='cpu', precision='double', verbose=False)
+    dft.set_fluid_properties()
+    dft.set_gridsize(0.25)
+    dft.set_geometry(lengths=(1.0, 1.0, 1.0))
+    dft.set_external_potential(np.zeros(dft.X.shape, dtype=np.float32))
+    dft.set_external_potential(np.full((dft.Ngrid[0], 1, 1), 2.0))        # broadcastable
+    assert float(dft.Vext_raw.min()) == 2.0 and float(dft.Vext_raw.max()) == 2.0
+    with pytest.raises(ValueError):
+        dft.set_external_potential(np.zeros((3, 3, 3)))
+    with pytest.raises(ValueError):
+        dft.set_external_potential(np.zeros(7))
+
+
+def _dft3d_at(functional, kT):
+    dft = DFT(functional=functional, device='cpu', precision='double', lanczos=False, verbose=False)
+    dft.set_fluid_properties(sigma=1.0, epsilon=1.0, cut_off=2.5)
+    dft.set_gridsize(0.25)
+    dft.set_geometry(lengths=(2.0, 2.0, 2.0))
+    dft.set_temperature(kT)
+    return dft
+
+
+# ---------------------------------------------------------------- bulk properties follow the temperature
+@pytest.mark.parametrize('functional', ['WBI', 'WBI+MFA', 'WBI+WDA', 'WBI+MMFA'])
+def test_bulk_properties_follow_the_temperature(functional):
+    """set_temperature after set_bulk_density recomputes mu, f and pb at the new temperature: they equal those of a
+    system set up directly at that temperature (before 2026-12-05 the values of the old temperature were kept)."""
+    a = _dft3d_at(functional, 1.2)
+    a.set_bulk_density(0.6, verbose=False)
+    a.set_temperature(1.8)
+    b = _dft3d_at(functional, 1.8)
+    b.set_bulk_density(0.6, verbose=False)
+    for name in ('mu', 'f', 'pb', 'muexc', 'fexc'):
+        assert getattr(a, name) == pytest.approx(getattr(b, name), rel=1e-14, abs=1e-14), name
+    assert a.rhob == 0.6

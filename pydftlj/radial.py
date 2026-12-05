@@ -26,8 +26,8 @@ Limitations: grand canonical ensemble only, double precision, no Lanczos factor.
 import numpy as np
 from numpy import pi
 import torch
-from .eos import HSEOS, LJEOS, LJcutEOS, PeTSEOS, BHdiameter, PeTSdiameter
-from .aux import w3FT, w2FT, phi1func, dphi1dnfunc, phi2func, dphi2dnfunc, phi3func, dphi3dnfunc, lj3dFT, uattFT_quadrature, fmt_phi_functions
+from .base import DFTBase
+from .aux import w3FT, w2FT, lj3dFT, uattFT_quadrature, fmt_phi_functions
 
 # Author: Elvis do A. Soares
 # Github: @elvissoares
@@ -55,10 +55,8 @@ from .aux import w3FT, w2FT, phi1func, dphi1dnfunc, phi2func, dphi2dnfunc, phi3f
 " dPhi/dn2vec. Both pairs are discrete adjoints of each other with the volume element 4 pi r^2 dr, so c1 is "
 " the exact functional derivative of the discrete free energy. "
 
-FMT_MODELS = ('RF', 'WBI', 'WBII', 'aRF', 'aWBI', 'aWBII')
 
-
-class RadialDFT():
+class RadialDFT(DFTBase):
     r"""Classical DFT of a Lennard-Jones fluid with spherical symmetry, in the grand canonical ensemble.
 
     The calls follow a fixed order: the constructor, :meth:`set_fluid_properties`, :meth:`set_geometry`,
@@ -72,7 +70,7 @@ class RadialDFT():
         Same options as :class:`pydftlj.dft.DFT`: ``'RF'``, ``'WBI'``, ``'WBII'``, ``'aRF'``, ``'aWBI'``, ``'aWBII'``,
         optionally followed by ``'+MFA'``, ``'+WDA'`` or ``'+MMFA'``.
     device : str or None, default 'cpu'
-        Torch device. ``None`` picks CUDA when available. A GPU only pays off for grids above about 1e4 points.
+        Torch device. ``None`` picks CUDA when available.
     verbose : bool, default True
         Print the setup.
     kernel : {'quadrature', 'yukawa'}, default 'quadrature'
@@ -109,49 +107,17 @@ class RadialDFT():
 
     def __init__(self, functional='WBI+MMFA', device='cpu', verbose=True, kernel='quadrature',
                  lanczos=False, eos='JZG', psi=None):
-        if device is None:
-            device = 'cuda' if torch.cuda.is_available() else 'cpu'
-        elif str(device).startswith('cuda') and not torch.cuda.is_available():
-            print(f"Device '{device}' requested but CUDA is not available: using CPU.")
-            device = 'cpu'
-        self.device = torch.device(device)
-        self.dtype = torch.float64
-        self.precision = 'double'
-
         if lanczos:
             # the Lanczos factor of the 3D solver is a product of sinc functions of kx, ky and kz (not isotropic);
             # it has no exact radial counterpart
             raise NotImplementedError("lanczos=True is not available in the radial solver.")
         self.lanczos = False
 
-        self.functional = functional
-        if '+' in functional:
-            self.fmtfunctional, self.ljfunctional = functional.split('+')
-        else:
-            self.fmtfunctional, self.ljfunctional = functional, None
-        if self.fmtfunctional not in FMT_MODELS:
-            raise ValueError(f"Unknown FMT functional '{self.fmtfunctional}'. Available: {', '.join(FMT_MODELS)}")
-        if self.ljfunctional not in (None, 'MFA', 'WDA', 'MMFA'):
-            raise ValueError(f"Unknown attractive functional '{self.ljfunctional}'. Available: MFA, WDA, MMFA")
+        # device, functional, equation of state and attractive kernel (common to the 3D and radial solvers)
+        super().__init__(functional, device, verbose, kernel, eos, psi)
+        self.dtype = torch.float64
+        self.precision = 'double'
 
-        if eos not in ('JZG', 'JZG-Johnson', 'JZG-BH', 'PeTS'):
-            raise ValueError(f"Unknown eos '{eos}'. Available: JZG, JZG-Johnson, JZG-BH, PeTS")
-        self.eos = eos
-        if self.ljfunctional == 'WDA':
-            self.psi = psi if psi is not None else (1.21 if self.eos == 'PeTS' else 1.3862)
-
-        if kernel not in ('quadrature', 'yukawa'):
-            raise ValueError(f"Unknown kernel '{kernel}'. Available kernels: quadrature, yukawa")
-        self.kernel = kernel
-        self.rtail = 10.0
-        if self.ljfunctional == 'MFA':
-            self.uatt_kernel = 'yukawa'
-        elif self.ljfunctional == 'MMFA':
-            self.uatt_kernel = self.kernel
-        else:
-            self.uatt_kernel = None
-
-        self.verbose = verbose
         if self.verbose:
             print('========== PyDFTlj: cDFT for LJ fluids, spherical symmetry ==========')
             print(f"Functional    : {self.functional}")
@@ -163,34 +129,10 @@ class RadialDFT():
             print(f"Device        : {self.device}, double precision")
             print('=====================================================================')
 
-    def _log(self, *args, **kwargs):
-        if self.verbose:
-            print(*args, **kwargs)
-
     def _tensor(self, x):
         return torch.as_tensor(x, dtype=self.dtype, device=self.device)
 
     # ------------------------------------------------------------------ setup
-    def set_fluid_properties(self, sigma=1.0, epsilon=1.0, cut_off=None, shift_cutoff=False):
-        """Set the parameters of the fluid.
-
-        Parameters
-        ----------
-        sigma : float, default 1.0
-            LJ diameter.
-        epsilon : float, default 1.0
-            LJ well depth.
-        cut_off : float or None, default None
-            Cut-off radius of the LJ potential; ``None`` uses the full potential.
-        shift_cutoff : bool, default False
-            Shift the potential to zero at the cut-off.
-        """
-        self.sigma = sigma
-        self.epsilon = epsilon
-        self.rcut = cut_off
-        self.shift_cutoff = shift_cutoff
-        self._log(f"sigma = {sigma}, epsilon = {epsilon}, cut-off = {cut_off}" + (" (shifted)" if shift_cutoff else ""))
-
     def _kernel_range(self):
         "Largest radius of the weight functions, with d <= sigma"
         a = 0.5*self.sigma
@@ -274,41 +216,12 @@ class RadialDFT():
         if hasattr(self, 'kT'):
             print("Warning: external potential set after set_temperature; call set_temperature again to update the allowed region.")
 
-    def set_temperature(self, kT=1.0):
-        """Set the temperature and build the weight functions.
-
-        The hard-sphere diameter is the Barker-Henderson diameter for the LJ functionals (the PeTS diameter with
-        ``eos='PeTS'``) and ``sigma`` for pure hard spheres.
-
-        Parameters
-        ----------
-        kT : float, default 1.0
-            Temperature in energy units.
-        """
-        self.kT = kT
-        self.beta = 1/kT
-        if self.ljfunctional is not None:
-            if self.eos == 'PeTS' and self.ljfunctional in ('WDA', 'MMFA'):
-                self.d = PeTSdiameter(kT, sigma=self.sigma, epsilon=self.epsilon)
-            else:
-                self.d = BHdiameter(kT, sigma=self.sigma, epsilon=self.epsilon)
-        else:
-            self.d = self.sigma
-        self._create_system()
-
     def _create_system(self):
         # allowed region: inside the domain and below the cut of the external potential (as in the 3D solver)
         self.allowed = self.domain & (self.beta*self.Vext_raw < 36.8)
         self.Vext[:] = torch.where(self.allowed | ~self.domain, self.Vext_raw, 36.8*self.kT)
 
-        self.hseos = HSEOS(sigma=self.d, model=self.fmtfunctional)
-        if self.eos == 'PeTS':
-            self.ljeos = PeTSEOS(sigma=self.sigma, epsilon=self.epsilon)
-        elif self.eos in ('JZG-Johnson', 'JZG-BH') and self.rcut is not None:
-            self.ljeos = LJcutEOS(sigma=self.sigma, epsilon=self.epsilon, cutoff=self.rcut,
-                                  shift_cutoff=self.shift_cutoff, correction=self.eos.split('-')[1])
-        else:
-            self.ljeos = LJEOS(sigma=self.sigma, epsilon=self.epsilon)
+        self._create_eos()
 
         self.eps = 100*torch.finfo(self.dtype).eps
         k = self.k
@@ -330,34 +243,8 @@ class RadialDFT():
 
         self._log(f"kT = {self.kT}, d = {self.d:.6f}, allowed points: {int(self.allowed.sum())} of {self.Nr}")
 
-    def set_bulk_density(self, rhob):
-        """Set the bulk density, which fixes the chemical potential (grand canonical ensemble).
-
-        Parameters
-        ----------
-        rhob : float
-            Bulk density, also imposed in the padding region.
-        """
-        self.rhob = rhob
-        self.fid = self.kT*rhob*(np.log(rhob) - 1.0)
-        self.muid = self.kT*np.log(rhob)
-        rb = torch.tensor(rhob, dtype=torch.float64)
-        self.fhs = self.kT*self.hseos.betaf(rb).item()
-        self.muhs = self.kT*self.hseos.betamu(rb).item()
-        if self.ljfunctional in ('WDA', 'MMFA'):
-            self.fatt = self.ljeos.fexc(rb, self.kT).item() - self.fhs
-            self.muatt = self.ljeos.muexc(rb, self.kT).item() - self.muhs
-        elif self.ljfunctional == 'MFA':
-            self.fatt = 0.5*rhob**2*float(self.amft)
-            self.muatt = rhob*float(self.amft)
-        else:
-            self.fatt = self.muatt = 0.0
-        self.fexc = self.fhs + self.fatt
-        self.muexc = self.muhs + self.muatt
-        self.f = self.fid + self.fexc
-        self.mu = self.muid + self.muexc
-        self.pb = self.mu*rhob - self.f
-        self._log(f"rho_b = {rhob}, mu = {self.mu:.8f}, p = {self.pb:.8e}")
+    def _report_bulk_properties(self):
+        self._log(f"rho_b = {self.rhob}, mu = {self.mu:.8f}, p = {self.pb:.8e}")
 
     def set_initial_condition(self, model='bulk'):
         """Set the initial density profile.

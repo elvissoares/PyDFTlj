@@ -6,6 +6,8 @@
 3. Consistency: c1 against the functional derivative of the discrete excess free energy (autograd and finite
    differences), including the points next to r = 0, and continuity of c1 at r = 0.
 
+4. Input checks and the warnings about the equation of state, the same as in the 3D solver.
+
 Run with:  python -m pytest tests/test_radial.py
 """
 import numpy as np
@@ -364,3 +366,89 @@ def test_test_particle_against_3d():
     assert np.abs(gp[m]/rhob - gr[m]).max() < 1e-3
     omega3d = float(d3.Omega) + d3.pb*d3.Vol
     assert abs(omega3d - float(rad.Omega)) < 1e-4*abs(float(rad.Omega))
+
+
+# ---------------------------------------------------------------- input checks and warnings (same as the 3D solver)
+@pytest.mark.parametrize('name', ['XYZ', 'WBI+MFT', 'WBI+', 'WBI+MMFA+WDA'])
+def test_unknown_functional_is_rejected(name):
+    with pytest.raises(ValueError):
+        RadialDFT(name, verbose=False)
+
+
+def _warnings(capsys):
+    return [l for l in capsys.readouterr().out.splitlines() if l.startswith('Warning')]
+
+
+@pytest.mark.parametrize('functional, eos, rc, shift, expected', [
+    ('WBI+MMFA', 'PeTS', 5.0, False, 1),          # PeTS is for the cut-off 2.5 with shift
+    ('WBI+MMFA', 'PeTS', 2.5, False, 1),
+    ('WBI+WDA', 'PeTS', None, False, 1),
+    ('WBI+MMFA', 'PeTS', 2.5, True, 0),
+    ('WBI+MMFA', 'JZG-Johnson', None, False, 1),  # correction requested without a cut-off
+    ('WBI+WDA', 'JZG-BH', None, False, 1),
+    ('WBI+MMFA', 'JZG-Johnson', 2.5, True, 0),
+    ('WBI+MFA', 'PeTS', 5.0, False, 0),           # MFA does not use the equation of state
+    ('WBI', 'PeTS', None, False, 0),
+])
+def test_eos_warnings_are_the_same_as_in_3d(capsys, functional, eos, rc, shift, expected):
+    """The radial and the 3D solver print the same warnings for the same fluid, functional and equation of state."""
+    from pydftlj.dft import DFT
+    rad = RadialDFT(functional, verbose=False, eos=eos)
+    rad.set_fluid_properties(sigma=1.0, epsilon=1.0, cut_off=rc, shift_cutoff=shift)
+    rad.set_geometry(4.0, 0.05)
+    capsys.readouterr()
+    rad.set_temperature(1.5 if '+' in functional else 1.0)
+    w_radial = _warnings(capsys)
+
+    d3 = DFT(functional=functional, device='cpu', precision='double', lanczos=False, verbose=False, eos=eos)
+    d3.set_fluid_properties(sigma=1.0, epsilon=1.0, cut_off=rc, shift_cutoff=shift)
+    d3.set_gridsize(0.5)
+    d3.set_geometry(lengths=(4.0, 4.0, 4.0))
+    capsys.readouterr()
+    d3.set_temperature(1.5 if '+' in functional else 1.0)
+    w_3d = _warnings(capsys)
+
+    assert len(w_radial) == expected
+    assert w_radial == w_3d
+
+
+def test_set_fluid_properties_has_the_signature_of_the_3d_solver():
+    """The same positional call works with both solvers: same parameters, order and defaults."""
+    import inspect
+    from pydftlj.dft import DFT
+    a = inspect.signature(DFT.set_fluid_properties).parameters
+    b = inspect.signature(RadialDFT.set_fluid_properties).parameters
+    assert list(a) == list(b)
+    assert {k: v.default for k, v in a.items()} == {k: v.default for k, v in b.items()}
+    rad = RadialDFT('WBI+MMFA', verbose=False)
+    rad.set_fluid_properties(3.7, 1.2, 16.0, 14.0, True)
+    assert (rad.sigma, rad.epsilon, rad.mff, rad.rcut, rad.shift_cutoff) == (3.7, 1.2, 16.0, 14.0, True)
+
+
+def _radial_at(functional, kT):
+    dft = RadialDFT(functional, verbose=False)
+    dft.set_fluid_properties(sigma=1.0, epsilon=1.0, cut_off=2.5)
+    dft.set_geometry(4.0, 0.05)
+    dft.set_temperature(kT)
+    return dft
+
+
+# ---------------------------------------------------------------- bulk properties follow the temperature
+@pytest.mark.parametrize('functional', ['WBI', 'WBI+MFA', 'WBI+WDA', 'WBI+MMFA'])
+def test_bulk_properties_follow_the_temperature(functional):
+    """set_temperature after set_bulk_density recomputes mu, f and pb at the new temperature: they equal those of a
+    system set up directly at that temperature (before 2026-12-05 the values of the old temperature were kept)."""
+    a = _radial_at(functional, 1.2)
+    a.set_bulk_density(0.6)
+    a.set_temperature(1.8)
+    b = _radial_at(functional, 1.8)
+    b.set_bulk_density(0.6)
+    for name in ('mu', 'f', 'pb', 'muexc', 'fexc'):
+        assert getattr(a, name) == pytest.approx(getattr(b, name), rel=1e-14, abs=1e-14), name
+    assert a.rhob == 0.6
+
+
+
+def test_radial_is_imported_with_the_package():
+    import pydftlj
+    assert pydftlj.radial.RadialDFT is RadialDFT

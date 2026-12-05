@@ -75,3 +75,21 @@ def test_failed_point_does_not_propagate(tmp_path, monkeypatch):
     assert np.all(np.isfinite(nabs[[0, 2, 3]]))
     assert np.allclose(nabs[[0, 2, 3]], reference[[0, 2, 3]], rtol=1e-3)
     assert bool(torch.isfinite(dft.rho).all())
+
+
+def test_external_potential_without_cutoff():
+    """cut_off=None: the solid-fluid potential is the full LJ one (it used to raise a TypeError)."""
+    dft = DFT(functional='WBI+MMFA', device='cpu', precision='double', verbose=False)
+    dft.set_fluid_properties(sigma=3.73, epsilon=148.0, mass=16.043, cut_off=None)
+    dft.set_gridsize(1.0)
+    dft.set_geometry_from_ase(Atoms('C', positions=[(6.0, 6.0, 6.0)], cell=(12.0, 12.0, 12.0), pbc=True))
+    dft.calculate_external_potential_lj(forcefield_path=str(FORCEFIELD))
+    V = dft.Vext_raw.numpy()
+    assert np.isfinite(V).all() and V.min() < 0.0
+    # the same cell with a cut-off larger than the largest distance of the minimum image has the same potential
+    ref = DFT(functional='WBI+MMFA', device='cpu', precision='double', verbose=False)
+    ref.set_fluid_properties(sigma=3.73, epsilon=148.0, mass=16.043, cut_off=100.0)
+    ref.set_gridsize(1.0)
+    ref.set_geometry_from_ase(Atoms('C', positions=[(6.0, 6.0, 6.0)], cell=(12.0, 12.0, 12.0), pbc=True))
+    ref.calculate_external_potential_lj(forcefield_path=str(FORCEFIELD))
+    assert np.allclose(V, ref.Vext_raw.numpy(), rtol=1e-12)

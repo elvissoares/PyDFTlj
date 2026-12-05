@@ -17,7 +17,7 @@ import numpy as np
 import torch
 from torch import exp, log
 from scipy import optimize
-from .aux import phi1func,dphi1dnfunc,phi2func,dphi2dnfunc, phi3func, dphi3dnfunc, uatt_moments, fmt_phi_functions
+from .aux import uatt_moments, fmt_phi_functions
 # Author: Elvis do A. Soares
 # Github: @elvissoares
 # Date: 2023-02-23
@@ -565,7 +565,10 @@ def PeTSdiameter(kT,sigma=1.0,epsilon=1.0):
     -------
     float
     """
-    return sigma*(1.0-cpets[0]*np.exp(-cpets[1]*epsilon/kT))
+    x = -cpets[1]*epsilon/kT
+    # torch.exp for tensors (the vectorized phase-equilibrium routines pass kT as a tensor): np.exp on a tensor is
+    # deprecated in NumPy 2
+    return sigma*(1.0-cpets[0]*(torch.exp(x) if torch.is_tensor(x) else np.exp(x)))
 
 def _polyders(coefs,x,nder=3):
     "Value and first nder derivatives of the polynomial sum_i coefs[i]*x^i (Horner scheme)"
@@ -1019,3 +1022,43 @@ def Calculate_CoexistenceCurve(eos, kT, rhomax=1.1, npoints=2000):
     out['p'][sel], out['mu'][sel] = P.numpy(), eos.mu(rl, t).numpy()
     out['converged'][sel] = (ok_v & ok_l & ok_p & ok_rho).numpy()
     return out
+
+
+def lj_equation_of_state(eos, sigma=1.0, epsilon=1.0, cutoff=None, shift_cutoff=False, attractive=None):
+    """Bulk equation of state of the LJ fluid selected by the ``eos`` option of the functionals.
+
+    Used by the 3D and the radial solvers, so that both choose the same equation of state and give the same warnings.
+
+    Parameters
+    ----------
+    eos : {'JZG', 'JZG-Johnson', 'JZG-BH', 'PeTS'}
+        ``'JZG'``: :class:`LJEOS`, whatever the cut-off. ``'JZG-Johnson'`` and ``'JZG-BH'``: :class:`LJcutEOS` with the
+        corresponding mean-field correction (a plain :class:`LJEOS` when there is no cut-off). ``'PeTS'``:
+        :class:`PeTSEOS`.
+    sigma, epsilon : float
+        LJ parameters.
+    cutoff : float or None
+        Cut-off radius (an absolute length); ``None`` for the full potential.
+    shift_cutoff : bool
+        Whether the cut potential is shifted.
+    attractive : str or None
+        Attractive functional (``'MFA'``, ``'WDA'``, ``'MMFA'`` or ``None``). The equation of state enters the functional
+        only with ``'WDA'`` and ``'MMFA'``, and only then are the warnings printed.
+
+    Returns
+    -------
+    LJEOS
+        The equation of state.
+    """
+    uses_eos = attractive in ('WDA', 'MMFA')
+    if eos == 'PeTS':
+        ljeos = PeTSEOS(sigma=sigma, epsilon=epsilon)
+        if uses_eos and (cutoff is None or not shift_cutoff or abs(cutoff/sigma - 2.5) > 1e-8):
+            print("Warning: the PeTS EoS describes the LJ fluid truncated and shifted at 2.5 sigma; set cut_off=2.5*sigma and shift_cutoff=True.")
+    elif eos in ('JZG-Johnson', 'JZG-BH') and cutoff is not None:
+        ljeos = LJcutEOS(sigma=sigma, epsilon=epsilon, cutoff=cutoff, shift_cutoff=shift_cutoff, correction=eos.split('-')[1])
+    else:
+        ljeos = LJEOS(sigma=sigma, epsilon=epsilon)
+        if eos in ('JZG-Johnson', 'JZG-BH') and uses_eos:
+            print(f"Warning: eos='{eos}' requested without a cut-off; using the full LJ equation of state.")
+    return ljeos

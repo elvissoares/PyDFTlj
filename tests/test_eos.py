@@ -223,3 +223,18 @@ def test_mbwr_coefficient_cache():
     eos.p(rho, 0.9)
     eos.model = 'NewMBWR'
     assert torch.equal(eos.p(rho, 0.9), fresh(eos, 0.9)[5])
+
+
+
+def test_pets_diameter_tensor_and_float():
+    """PeTSdiameter gives the same value for a float and a tensor temperature, without the NumPy 2 deprecation of
+    np.exp on a tensor (an error with warnings turned into errors)."""
+    import warnings
+    from pydftlj.eos import PeTSdiameter
+    kT = [0.7, 1.0, 1.3]
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        dt = PeTSdiameter(torch.tensor(kT, dtype=torch.float64))
+        df = [PeTSdiameter(t) for t in kT]
+    assert torch.is_tensor(dt)
+    assert np.allclose(dt.numpy(), df, rtol=1e-15, atol=0)

@@ -14,7 +14,43 @@ from scipy.special import sici
 # Date: 2022-05-05
 # Update: 2026-12-02
 
-def lj_potential(r,sigma,epsilon,rcut,shift_cutoff=False):
+FMT_MODELS = ('RF', 'WBI', 'WBII', 'aRF', 'aWBI', 'aWBII')
+ATTRACTIVE_MODELS = ('MFA', 'WDA', 'MMFA')
+EOS_MODELS = ('JZG', 'JZG-Johnson', 'JZG-BH', 'PeTS')
+KERNELS = ('quadrature', 'yukawa')
+
+
+def parse_functional(functional):
+    """Split a functional name such as ``'WBI+MMFA'`` into its hard-sphere and attractive parts.
+
+    Shared by the 3D and the radial solvers, so that both accept and reject the same names.
+
+    Parameters
+    ----------
+    functional : str
+        Hard-sphere functional (``'RF'``, ``'WBI'``, ``'WBII'``, ``'aRF'``, ``'aWBI'``, ``'aWBII'``), optionally followed
+        by ``'+MFA'``, ``'+WDA'`` or ``'+MMFA'``.
+
+    Returns
+    -------
+    fmt, attractive : str, str or None
+        The hard-sphere functional and the attractive one (``None`` for pure hard spheres).
+
+    Raises
+    ------
+    ValueError
+        For an unknown name.
+    """
+    fmt, plus, attractive = str(functional).partition('+')
+    attractive = attractive if plus else None
+    if fmt not in FMT_MODELS:
+        raise ValueError(f"Unknown FMT functional '{fmt}'. Available: {', '.join(FMT_MODELS)}")
+    if attractive is not None and attractive not in ATTRACTIVE_MODELS:
+        raise ValueError(f"Unknown attractive functional '{attractive}'. Available: {', '.join(ATTRACTIVE_MODELS)}")
+    return fmt, attractive
+
+
+def lj_potential(r,sigma,epsilon,rcut=None,shift_cutoff=False):
     """Lennard-Jones potential, truncated and optionally shifted.
 
     Parameters
@@ -23,9 +59,10 @@ def lj_potential(r,sigma,epsilon,rcut,shift_cutoff=False):
         Distances (must be positive).
     sigma, epsilon : float
         LJ parameters.
-    rcut : float
-        Cut-off distance, in the same length unit as ``r`` and ``sigma`` (not in units of ``sigma``, as the
-        ``cut_off`` of :meth:`pydftlj.dft.DFT.set_fluid_properties`): the potential is zero for ``r > rcut``.
+    rcut : float or None, default None
+        Cut-off distance, an absolute length in the same unit as ``r`` and ``sigma`` (not a multiple of ``sigma``), like
+        the ``cut_off`` of :meth:`pydftlj.dft.DFT.set_fluid_properties`: the potential is zero for ``r > rcut``. ``None``
+        gives the full potential, and then ``shift_cutoff`` has no effect.
     shift_cutoff : bool, default False
         Subtract the value of the potential at the cut-off, so that it is continuous at ``r = rcut``.
 
@@ -33,10 +70,12 @@ def lj_potential(r,sigma,epsilon,rcut,shift_cutoff=False):
     -------
     numpy.ndarray
     """
+    u = 4.0*epsilon*((sigma/r)**12-(sigma/r)**6)
+    if rcut is None:
+        return u
     if shift_cutoff:
-        return np.where(r>rcut,0.0,4.0*epsilon*((sigma/r)**12-(sigma/r)**6)-4.0*epsilon*((sigma/rcut)**12-(sigma/rcut)**6))
-    else:
-        return np.where(r>rcut,0.0,4.0*epsilon*((sigma/r)**12-(sigma/r)**6))
+        u = u - 4.0*epsilon*((sigma/rcut)**12-(sigma/rcut)**6)
+    return np.where(r>rcut,0.0,u)
         
 
 def translationFT(kx,ky,kz,a):
@@ -281,7 +320,8 @@ def uatt_moments(sigma=1.0, epsilon=1.0, cutoff=None, shift_cutoff=False):
     -------
     M2, M4 : float
         :math:`M_2 = \int u_{att}\,r^2 dr` and :math:`M_4 = \int u_{att}\,r^4 dr`. Then
-        :math:`\hat u_{att}(0) = 4\pi M_2`, the mean-field constant is :math:`a = 2\pi M_2` and the mean-field gradient
+        :math:`\hat u_{att}(0) = 4\pi M_2`, the constant ``amft`` of the solvers (bulk mean-field free-energy density
+        :math:`\frac{1}{2}\hat u_{att}(0)\rho^2`, the notation ``a`` of the documentation), and the mean-field gradient
         coefficient is :math:`-(2\pi/3) M_4`.
     """
     if cutoff is None:
