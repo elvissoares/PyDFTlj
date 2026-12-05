@@ -146,7 +146,8 @@ With `WDA` and `MMFA`, the homogeneous limit of the functional is exactly the ch
 
 ## Documentation
 
-The documentation (Sphinx with MyST) is in [`docs/`](docs). Build it locally with
+The documentation is online at [pydftlj.readthedocs.io](https://pydftlj.readthedocs.io/): `stable` follows the latest
+release and `latest` follows the `master` branch. Its source (Sphinx with MyST) is in [`docs/`](docs); build it locally with
 
 ```sh
 pip install -r docs/requirements.txt
