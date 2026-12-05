@@ -26,15 +26,29 @@ print(opt.converged, opt.Niter, opt.error)
 - `start_iteration` (Anderson): Picard iterations before the acceleration starts.
 - `max_growth`, `max_backtracks`, `max_rejections` (Anderson): parameters of the step safeguard described below
   (defaults `1e6`, `20` and `5`).
-- `atol`, `rtol`: the run converges when the RMS of `force/(atol + rtol*|ln rho|)` over the active points is below 1.
+- `mode`, `dt`, `dt_max`, `dt_min`, `Ndelay`, `finc`, `fdec`, `fa`, `Nnegmax` (FIRE): `mode='fire'` (Bitzek et al.) or
+  `'abc-fire'` (Echeverri Restrepo and Andric); initial time step `dt` (default `0.02`) bounded by `dt_max` and `dt_min`
+  (defaults `10*dt` and `0.02*dt`); after `Ndelay` iterations with positive power (default `5`) the time step grows by
+  `finc` (default `1.1`) and `alpha` is reduced by `fa` (default `0.99`); at negative power the time step is reduced by
+  `fdec` (default `0.5`), `alpha` returns to its initial value and the velocity is reset. When the number of consecutive
+  iterations with negative power exceeds `Nnegmax` (default `2000`) the run stops as not converged. For FIRE, `alpha` (default `0.15`) is the initial mixing of the velocity with the
+  force direction, not a Picard step.
+- `track_energy`: evaluate the energy at every iteration, so that `opt.energy_log` is complete (default `False`, see
+  below).
+- `atol`, `rtol`: the run converges when the RMS of `force/(atol + rtol*|ln rho|)` over the active points is below 1
+  (`atol > 0`, `rtol >= 0`).
   For comparisons between solvers or interfacial properties use tight values (e.g. `atol=1e-8`, `rtol=1e-6`) in
   double precision; single precision has a round-off floor.
-- `max_iter`, `output_log`, `log_filename`: iteration limit and a per-iteration log file. `run(logoutput=True)` prints
-  the progress.
+- `max_iter`, `log_to_file`, `log_filename`: iteration limit and a per-iteration log file. `run(verbose=True)` prints
+  the progress. The former names `output_log` and `logoutput` still work, with a `DeprecationWarning`.
+- A run that cannot go on stops as not converged, without an exception, and gives the reason in `opt.stop_reason`:
+  Anderson after `max_rejections` consecutive rejected steps, FIRE after `Nnegmax` consecutive iterations with negative
+  power.
 
-The algorithms use only the residual `compute_force()`, computed once per iteration. The energy is only logged: it is
-evaluated at the iterations printed or written to the log file and at the last one, and the other entries of
-`opt.energy_log` are `nan`. In the same way, `DFT` and `RadialDFT` compute the free energies and the grand potential
+The algorithms use only the residual `compute_force()`, computed once per iteration. The energy is only logged: by
+default it is evaluated at the iterations printed or written to the log file and at the last one, and the other entries
+of `opt.energy_log` are `nan`. With `track_energy=True` the energy is evaluated at every iteration and `opt.energy_log` is
+complete (the cost is that of the free-energy densities, without extra Fourier transforms). In the same way, `DFT` and `RadialDFT` compute the free energies and the grand potential
 (`F`, `Fexc`, `Omega`, ...) only when they are accessed after an update.
 
 ## Anderson step safeguard

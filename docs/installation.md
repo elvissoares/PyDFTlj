@@ -8,6 +8,8 @@ PyDFTlj requires Python 3.9 or later. Its dependencies are NumPy, SciPy, pandas,
 pip install pydftlj
 ```
 
+The PyPI release (1.0.3) is older than the source in the repository and does not include the radial solver.
+
 ## From the source
 
 ```sh
@@ -29,8 +31,7 @@ from pydftlj.dft import DFT
 dft = DFT(functional='WBI+MMFA', device='cuda')   # falls back to the CPU, with a warning, if CUDA is not available
 ```
 
-The radial solver works in one dimension and runs on the CPU by default (`device='cpu'`), where it is already fast; a GPU
-only pays off for grids above about $10^4$ points.
+The radial solver works in one dimension and runs on the CPU by default (`device='cpu'`), where it is already fast.
 
 ## Optional packages
 

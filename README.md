@@ -1,154 +1,199 @@
 # PyDFTlj
-An python library for calculations using the classical Density Functional Theory (cDFT) for Lennard-Jones fluids in 1D and 3D geometries.
 
-## Dependencies
+**Classical density functional theory (cDFT) for Lennard-Jones fluids in Python.**
 
-* [NumPy](https://numpy.org) is the fundamental package for scientific computing with Python.
-* [SciPy](https://scipy.org/) is a collection of fundamental algorithms for scientific computing in Python.
-* [PyFFTW](https://pyfftw.readthedocs.io/en/latest/) is a pythonic wrapper around FFTW, the speedy FFT library. 
-* [PyTorch](https://pytorch.org/) is a high-level library for machine learning, with multidimensional tensors that can also be operated on a CUDA-capable NVIDIA GPU. 
-* [Matplotlib](https://matplotlib.org/stable/index.html) is a comprehensive library for creating static, animated, and interactive visualizations in Python.
-* *Optional*: [SciencePlots](https://github.com/garrettj403/SciencePlots) is a Matplotlib styles for scientific figures
+PyDFTlj computes the equilibrium density profile $\rho(\boldsymbol{r})$ of a Lennard-Jones (LJ) fluid in an external
+potential. The 3D solver works on periodic grids, with planar and slit geometries as special cases. An experimental
+radial solver handles profiles with spherical symmetry, $\rho(r)$. The functionals are evaluated with fast Fourier
+transforms in [PyTorch](https://pytorch.org), on the CPU or on a CUDA GPU.
+
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+![Python](https://img.shields.io/badge/python-%E2%89%A53.9-blue)
+
+## Features
+
+- **Hard-sphere functionals** from fundamental measure theory (FMT):
+  - Rosenfeld (`RF`), White Bear (`WBI`) and White Bear mark II (`WBII`);
+  - their antisymmetrized versions (`aRF`, `aWBI`, `aWBII`).
+- **Attractive part of the LJ interaction**, added to a hard-sphere functional with a suffix, e.g. `functional='WBI+MMFA'`:
+  - mean-field (`MFA`);
+  - weighted-density (`WDA`);
+  - modified mean-field (`MMFA`) approximations.
+- **Bulk equations of state**:
+  - Johnson-Zollweg-Gubbins (`JZG`) for the full LJ fluid, with variants for the truncated potential;
+  - PeTS for the LJ fluid truncated and shifted at $2.5\sigma$;
+  - vapor-liquid coexistence, spinodals and the critical point.
+- **Solvers**:
+  - `DFT` for 3D periodic grids, on CPU or GPU, in single or double precision;
+  - `RadialDFT` (experimental) for spherical symmetry, using fast sine transforms in double precision.
+
+  Both share the same functional through a common base class.
+- **Optimizers**: Picard, Anderson mixing and FIRE/ABC-FIRE. Each works in the grand canonical ensemble, and the 3D solver also works at a fixed number of particles.
 
 ## Installation
 
-### Option 1: Using pip to install directly from the GitHub repo
+PyDFTlj needs Python 3.9 or later and depends on NumPy, SciPy, pandas, Matplotlib, SciencePlots and PyTorch.
 
-You can run
+Install from the source (recommended, since it includes the radial solver):
 
-```Shell
-pip install pydftlj
-```
-
-and then you will be able to access the pydftlj library.
-
-### Option 2: Using `setup.py`
-
-Clone `PyDFTlj` repository if you haven't done it yet.
-
-```Shell
+```sh
 git clone https://github.com/elvissoares/PyDFTlj
-```
-
-Go to `PyDFTlj`'s root folder, there you will find `setup.py` file, and run the command below:
-
-```Shell
+cd PyDFTlj
 pip install -e .
 ```
 
-The command `-e` permits to edit the local source code and add these changes to the pydftlj library.
+Or install the release on PyPI:
 
-
-## cDFT basics
-
-The cDFT is the extension of the equation of state to treat inhomogeneous fluids. For a fluid with temperature T, total volume V, and chemical potential $\mu$ specified, the grand potential, $\Omega$, is written as
-
-$$\Omega[\rho(\boldsymbol{r})] = F[\rho (\boldsymbol{r})] +  \int_{V} [ V^{(\text{ext})}(\boldsymbol{r}) - \mu ]\rho(\boldsymbol{r}) d\boldsymbol{r}$$
-
-where $F[\rho (\boldsymbol{r})] $ is the free-energy functional, $V^{(\text{ext})} $ is the external potential, and $\mu $ is the chemical potential. The free-energy functional  can be written as a sum $ F = F^\text{id} + F^\text{exc} $, where $F^\text{id} $ is the ideal gas contribution and $F^\text{exc}$ is the excess contribution.
-
-The ideal-gas contribution $F^\text{id} $ is given by the exact expression
-
-$$ F^{\text{id}}[\rho (\boldsymbol{r})] = k_B T\int_{V} \rho(\boldsymbol{r})[\ln(\rho (\boldsymbol{r})\Lambda^3)-1] d\boldsymbol{r}$$
-
-where $k_B $ is the Boltzmann constant, and $\Lambda $ is the well-known thermal de Broglie wavelength.
-
-The excess Helmholtz free-energy, $F^{\text{exc} }$, is the free-energy functional due to particle-particle interactions and can be splitted in the form
-
-$$ F^{\text{exc}}[\rho (\boldsymbol{r})] = F^{\text{hs}}[\rho (\boldsymbol{r})] + F^{\text{att}}[\rho (\boldsymbol{r})] $$
-where $F^{\text{hs}} $ is the hard-sphere repulsive interaction excess contribution and $F^{\text{att}} $ is the attractive interaction excess contribution. 
-
-The hard-sphere contribution, $F^{\text{hs}} $, represents the hard-sphere exclusion volume correlation and it can be described using different formulations of the fundamental measure theory (FMT) as
-
-- [x] **R**osenfeld **F**unctional (**RF**) - [Rosenfeld, Y., Phys. Rev. Lett. 63, 980–983 (1989)](https://link.aps.org/doi/10.1103/PhysRevLett.63.980)
-- [x] **W**hite **B**ear version **I** (**WBI**) - [Yu, Y.-X. & Wu, J., J. Chem. Phys. 117, 10156–10164 (2002)](http://aip.scitation.org/doi/10.1063/1.1520530); [Roth, R., Evans, R., Lang, A. & Kahl, G., J. Phys. Condens. Matter 14, 12063–12078 (2002)](https://iopscience.iop.org/article/10.1088/0953-8984/14/46/313)
-- [x] **W**hite **B**ear version **II** (**WBII**) - [Hansen-Goos, H. & Roth, R. J., Phys. Condens. Matter 18, 8413–8425 (2006)](https://iopscience.iop.org/article/10.1088/0953-8984/18/37/002)
-
-The attractive contribution, $F^\text{att}$, of the Lennard-Jones potential can be described by several formulations as listed below:
-
-- [x] **M**ean **F**ield **A**pproximation (**MFA**) - 
-- [x] **W**eighted **D**ensity **A**pproximation (**WDA**) - [Shen, G., Ji, X., & Lu, X. (2013). The Journal of Chemical Physics, 138(22), 224706.](http://aip.scitation.org/doi/10.1063/1.4808160)
-- [x] **M**odified **M**ean-**F**ield **A**pproximation (**MMFA**) - [Soares, E. do A., Barreto, A. G., & Tavares, F. W. (2021). Fluid Phase Equilibria, 542–543, 113095.](https://doi.org/10.1016/j.fluid.2021.113095)
-<!-- - [ ] **f**unctionalized **M**ean **S**pherical **A**pproximation (**fMSA**) - [Roth, R., & Gillespie, D. (2016). Journal of Physics Condensed Matter, 28(24), 244006.](http://dx.doi.org/10.1088/0953-8984/28/24/244006) -->
-
-where [x] represents the implemented functionals.
-
-The thermodynamic equilibrium is given by the functional derivative of the grand potential in the form 
-
-$$ \frac{\delta \Omega}{\delta \rho(\boldsymbol{r})} = k_B T \ln(\rho(\boldsymbol{r}) \Lambda^3) + \frac{\delta F^{\text{exc}}[\rho]}{\delta \rho(\boldsymbol{r})}  +V^{(\text{ext})}(\boldsymbol{r})-\mu = 0$$
-
-When necessary, we use the MBWR[^1] equation of state for Lennard-Jones Fluids. We also describe the direct correlation function using the double Yukawa potential from the FMSA[^2]. 
-
-# Cite PyDFTlj
-
-If you use `PyDFTlj` in your work, please consider to cite it using the following reference:
-
-Soares, Elvis do A, Amaro G Barreto, and Frederico W Tavares. 2023. “Classical Density Functional Theory Reveals Structural Information of H2 and CH4 Fluids Adsorbed in MOF-5.” [Fluid Phase Equilibria](https://doi.org/10.1016/j.fluid.2023.113887), July, 113887.   ArXiv: [2303.11384](https://arxiv.org/abs/2303.11384)
-
-Bibtex:
-
-    @article{Soares2023, 
-    author = {Soares, Elvis do A and Barreto, Amaro G and Tavares, Frederico W}, 
-    doi = {10.1016/j.fluid.2023.113887}, 
-    issn = {03783812}, 
-    journal = {Fluid Phase Equilibria}, 
-    keywords = {Adsorption,Density functional theory,Metal–organic framework,Structure factor}, 
-    month = {jul}, 
-    pages = {113887}, 
-    title = {{Classical density functional theory reveals structural information of H2 and CH4 fluids adsorbed in MOF-5}}, 
-    url = {https://linkinghub.elsevier.com/retrieve/pii/S037838122300167X}, 
-    year = {2023} 
-    } 
-
-
-# Contact
-Elvis Soares: elvis@peq.coppe.ufrj.br
-
-Universidade Federal do Rio de janeiro - UFRJ
-
-Programa de Engenharia Química - COPPE
-
-## Usage examples
-
-To access the *examples* folder you will need to clone `PyDFTlj` repository if you haven't done it yet.
-
-```Shell
-git clone https://github.com/elvissoares/PyDFTlj
+```sh
+pip install pydftlj
 ```
 
-The, you can access our [examples](https://github.com/elvissoares/PyDFTlj/tree/master/examples) folder and you can find different applications of the PyDFTlj. 
+The PyPI release (1.0.3) is older than the source in this repository (1.0.5) and does not include the radial solver.
 
-### Lennard-Jones equation of state ([Example1-Phasediagram.ipynb](https://github.com/elvissoares/PyDFTlj/blob/master/examples/Example1-Phasediagram.ipynb))
+To run on a GPU, install PyTorch with CUDA support (see the [PyTorch installation guide](https://pytorch.org/get-started/locally/)).
 
-|![Figure1](https://raw.githubusercontent.com/elvissoares/PyDFTlj/master/examples/figures/phasediagram_lennardjones.png)|
-|:--:|
-| <b>Fig.1 - Left: phase diagram of the LJ fluid. Lines: binodal, spinodal and critical point of the JZG EoS[^1], and the binodal of May & Mausbach (dotted). Symbols: simulation data for the vapor-liquid and solid-fluid coexistence. Right: saturation pressure as a function of the inverse temperature.</b>|
+## Quick start
 
-### LJ fluid near a hard wall and in slit pores ([Example3-LJfluid-Hardwall3D.ipynb](https://github.com/elvissoares/PyDFTlj/blob/master/examples/Example3-LJfluid-Hardwall3D.ipynb))
+Here is a hard-sphere fluid between two hard walls, using the 3D solver in a planar geometry:
 
-|![Figure2](https://raw.githubusercontent.com/elvissoares/PyDFTlj/master/examples/figures/lj-hardwall-T1.35.png)|
-|:--:|
-| <b>Fig.2 - Density profiles of the LJ fluid near a hard wall at reduced temperature T*=1.35 and reduced bulk densities ρ*=0.5, 0.65 and 0.82. Symbols: MC data. Lines: WBI functional with the MFA, WDA and MMFA attractive terms.</b>|
+```python
+import numpy as np
+from pydftlj.dft import DFT
+from pydftlj.optimizer import Optimizer
 
-|![Figure3](https://raw.githubusercontent.com/elvissoares/PyDFTlj/master/examples/figures/lj-slitpore-steele-T1.2-rhob0.5925.png)|
-|:--:|
-| <b>Fig.3 - Density profiles of the LJ fluid confined in slit pores with Steele walls at reduced temperature T*=1.2 and reduced bulk density ρ*=0.5925, for pore widths H = 7.5, 4.0, 3.0 and 1.8σ. Symbols: GEMC data. Lines: WBI functional with the MFA, WDA and MMFA attractive terms.</b>|
+H = 8.0                                             # distance between the walls (units of sigma)
+dft = DFT(functional='WBI', device='cpu', precision='double', lanczos=False)
+dft.set_gridsize(0.01)
+dft.set_fluid_properties(sigma=1.0)
+dft.set_geometry(lengths=H)                        # a scalar length gives a planar geometry
 
-### LJ fluid radial distribution function ([Example4-RadialDistributionFunction.ipynb](https://github.com/elvissoares/PyDFTlj/blob/master/examples/Example4-RadialDistributionFunction.ipynb))
+x = dft.X                                           # grid coordinates, shape (Nx, 1, 1)
+Vext = np.where((x < 0.5) | (x > H - 0.5), np.inf, 0.0)
+dft.set_external_potential(Vext)                    # before set_temperature
+dft.set_temperature(1.0)
+dft.set_bulk_density(0.7)
+dft.set_initial_condition(model='idealgas')
 
-|![Figure4](https://raw.githubusercontent.com/elvissoares/PyDFTlj/master/examples/figures/lj-rdf-argon-rhob0.84-T0.71.png)|
-|:--:|
-|<b>Fig.4 - Radial distribution function of liquid argon at reduced temperature T*=0.71 and reduced density ρ*=0.84 from the Percus test-particle method, with the 3D and the radial solvers, for the WBI functional with the MFA, WDA and MMFA attractive terms. Symbols: argon data from Verlet (1968), with r converted using σ = 3.405 Å. Bottom: difference between the radial and the 3D solutions.</b>|
+opt = Optimizer.create('anderson', dft, alpha=0.1, history_size=5, atol=1e-8, rtol=1e-6)
+opt.run()
+print(opt.converged, opt.Niter, dft.Omega)
+```
 
-### Adsorption of CH4 inside MOF-5 ([Example5-Adsorption3D_CH4_on_MOFs.ipynb](https://github.com/elvissoares/PyDFTlj/blob/master/examples/Example5-Adsorption3D_CH4_on_MOFs.ipynb))
+Bulk thermodynamics of the LJ fluid:
 
-|![Figure5](https://raw.githubusercontent.com/elvissoares/PyDFTlj/master/examples/figures/CH4-MOF5-300K.png)|
-|:--:|
-|<b>Fig.5 - Excess adsorption of CH4 inside MOF-5 at 300 K. Symbols: experimental and GCMC data. Line: cDFT with the aWBI+MMFA functional.</b>|
+```python
+from pydftlj.eos import LJEOS
 
-----
+eos = LJEOS(sigma=1.0, epsilon=1.0)
+rhoc, kTc, pc = eos.critical_point()
+rhov, rhol, p, mu = eos.coexistence(1.0)            # coexisting vapor and liquid at kT = 1.0
+```
+
+The [quickstart](docs/quickstart.md) explains the order of the calls and includes an example of the radial solver.
+
+## Examples
+
+The notebooks in [`examples/`](examples) are saved with their outputs. They compare the cDFT results with the
+simulation and experimental data in [`examples/data/`](examples/data), and every data file documents its source.
+
+| Notebook | Topic |
+|---|---|
+| [Example1-Phasediagram](examples/Example1-Phasediagram.ipynb) | Phase diagram of the LJ fluid from the equations of state |
+| [Example2-HSfluid-Hardwall3D](examples/Example2-HSfluid-Hardwall3D.ipynb) | Hard-sphere fluid at a hard wall |
+| [Example3-LJfluid-Hardwall3D](examples/Example3-LJfluid-Hardwall3D.ipynb) | LJ fluid at a hard wall and in slit pores |
+| [Example4-RadialDistributionFunction](examples/Example4-RadialDistributionFunction.ipynb) | Radial distribution functions by the Percus test-particle method, comparing the 3D and radial solvers |
+| [Example5-Adsorption3D_CH4_on_MOFs](examples/Example5-Adsorption3D_CH4_on_MOFs.ipynb) | Adsorption of methane in MOF-5 (IRMOF-1) |
+| [Example6-Adsorption3D_CH4_on_aCarbon_Bhatia](examples/Example6-Adsorption3D_CH4_on_aCarbon_Bhatia.ipynb) | Adsorption of methane in amorphous carbons |
+| [Example7-LJfluid-VaporLiquidInterface](examples/Example7-LJfluid-VaporLiquidInterface.ipynb) | Planar vapor-liquid interface and surface tension |
+
+<p align="center">
+  <img src="examples/figures/phasediagram_lennardjones.png" width="48%" alt="Phase diagram of the LJ fluid">
+  <img src="examples/figures/lj-hardwall-T1.35.png" width="48%" alt="LJ fluid at a hard wall">
+</p>
+
+*Left: phase diagram of the LJ fluid from the JZG equation of state [7], compared with simulation data. Right: LJ fluid at
+a hard wall at $T^* = 1.35$; symbols are MC data, lines are WBI with MFA, WDA and MMFA.*
+
+<p align="center">
+  <img src="examples/figures/lj-slitpore-steele-T1.2-rhob0.5925.png" width="48%" alt="LJ fluid in slit pores">
+  <img src="examples/figures/CH4-MOF5-300K.png" width="48%" alt="Methane in MOF-5">
+</p>
+
+*Left: LJ fluid in Steele slit pores at $T^* = 1.2$ and $\rho^* = 0.5925$; symbols are MC data. Right: excess
+adsorption of methane in MOF-5 at 300 K with the aWBI+MMFA functional, compared with experimental and GCMC data.*
+
+## Theory in brief
+
+At fixed temperature, volume and chemical potential $\mu$, the equilibrium profile minimizes the grand potential
+
+$$\Omega[\rho] = F^{\mathrm{id}}[\rho] + F^{\mathrm{hs}}[\rho] + F^{\mathrm{att}}[\rho] + \int \left[V^{\mathrm{ext}}(\boldsymbol{r}) - \mu\right]\rho(\boldsymbol{r})\,d\boldsymbol{r}.$$
+
+The terms of $\Omega$ are:
+
+- $F^{\mathrm{id}}$, the exact ideal-gas term;
+- $F^{\mathrm{hs}}$, the FMT functional of hard spheres with a temperature-dependent diameter;
+- $F^{\mathrm{att}}$, the attractive part of the LJ potential.
+
+With `WDA` and `MMFA`, the homogeneous limit of the functional is exactly the chosen bulk equation of state. The
+[theory pages](docs/theory) give the formulas and the numerical details.
+
+## Documentation
+
+The documentation (Sphinx with MyST) is in [`docs/`](docs). Build it locally with
+
+```sh
+pip install -r docs/requirements.txt
+sphinx-build -b html docs docs/_build/html
+```
+
+To run the tests:
+
+```sh
+pip install pytest
+python -m pytest tests/
+```
+
+## Citing PyDFTlj
+
+If you use PyDFTlj in your work, please cite:
+
+> E. do A. Soares, A. G. Barreto and F. W. Tavares, *Classical density functional theory reveals structural information
+> of H2 and CH4 fluids adsorbed in MOF-5*, Fluid Phase Equilibria **574**, 113887 (2023).
+> [doi:10.1016/j.fluid.2023.113887](https://doi.org/10.1016/j.fluid.2023.113887) ·
+> [arXiv:2303.11384](https://arxiv.org/abs/2303.11384)
+
+```bibtex
+@article{Soares2023,
+  author  = {Soares, Elvis do A and Barreto, Amaro G and Tavares, Frederico W},
+  title   = {Classical density functional theory reveals structural information of H2 and CH4 fluids adsorbed in MOF-5},
+  journal = {Fluid Phase Equilibria},
+  volume  = {574},
+  pages   = {113887},
+  year    = {2023},
+  doi     = {10.1016/j.fluid.2023.113887}
+}
+```
+
 ## References
 
-[^1]: [Johnson, J. K., Zollweg, J. A., & Gubbins, K. E. (1993). The Lennard-Jones equation of state revisited. Molecular Physics, 78(3), 591–618.](https://www.tandfonline.com/doi/full/10.1080/00268979300100411)
+1. Y. Rosenfeld, Phys. Rev. Lett. **63**, 980 (1989). https://doi.org/10.1103/PhysRevLett.63.980 (`RF`)
+2. Y.-X. Yu and J. Wu, J. Chem. Phys. **117**, 10156 (2002). https://doi.org/10.1063/1.1520530 (`WBI`)
+3. R. Roth, R. Evans, A. Lang and G. Kahl, J. Phys.: Condens. Matter **14**, 12063 (2002). https://doi.org/10.1088/0953-8984/14/46/313 (`WBI`)
+4. H. Hansen-Goos and R. Roth, J. Phys.: Condens. Matter **18**, 8413 (2006). https://doi.org/10.1088/0953-8984/18/37/002 (`WBII`)
+5. R. Roth, J. Phys.: Condens. Matter **22**, 063102 (2010). https://doi.org/10.1088/0953-8984/22/6/063102 (FMT review)
+6. G. Shen, X. Ji and X. Lu, J. Chem. Phys. **138**, 224706 (2013). https://doi.org/10.1063/1.4808160 (`WDA`), and
+   E. Sauer and J. Gross, Ind. Eng. Chem. Res. **56**, 4119 (2017). https://doi.org/10.1021/acs.iecr.6b04551 (`WDA`, $\psi = 1.3862$)
+7. J. K. Johnson, J. A. Zollweg and K. E. Gubbins, Mol. Phys. **78**, 591 (1993). https://doi.org/10.1080/00268979300100411 (`JZG`)
+8. M. Heier et al., Mol. Phys. **116**, 2083 (2018). https://doi.org/10.1080/00268976.2018.1447153 (`PeTS`)
+9. Y. Tang and B. C.-Y. Lu, Fluid Phase Equilib. **190**, 149 (2001). https://doi.org/10.1016/S0378-3812(01)00600-8 (two-Yukawa representation)
+10. E. do A. Soares, A. G. Barreto and F. W. Tavares, Fluid Phase Equilib. **574**, 113887 (2023). https://doi.org/10.1016/j.fluid.2023.113887 (`MMFA`)
+11. J. F. Lutsko and J. Lam, Phys. Rev. E **98**, 012604 (2018). https://doi.org/10.1103/PhysRevE.98.012604 (canonical ensemble)
 
-[^2]: [Tang, Y., & Lu, B. C. Y. (2001). On the mean spherical approximation for the Lennard-Jones fluid. Fluid Phase Equilibria, 190(1–2), 149–158.](https://linkinghub.elsevier.com/retrieve/pii/S0378381201006008)
+The [reference list](docs/references.md) in the documentation is complete.
+
+## License and contact
+
+PyDFTlj is distributed under the [GNU General Public License v3](LICENSE).
+
+Elvis do A. Soares, Programa de Engenharia Química (PEQ/COPPE), Universidade Federal do Rio de Janeiro (UFRJ).
+Contact: elvis@peq.coppe.ufrj.br. Bug reports: [GitHub issues](https://github.com/elvissoares/PyDFTlj/issues).

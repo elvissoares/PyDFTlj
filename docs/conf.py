@@ -28,7 +28,7 @@ EXAMPLES = [
     'Example3-LJfluid-Hardwall3D.ipynb',
     'Example4-RadialDistributionFunction.ipynb',
     'Example5-Adsorption3D_CH4_on_MOFs.ipynb',
-    'Example6-Adsorption3D_CH4_on_aCarbon_Bathia.ipynb',
+    'Example6-Adsorption3D_CH4_on_aCarbon_Bhatia.ipynb',
     'Example7-LJfluid-VaporLiquidInterface.ipynb',
 ]
 (DOCS / 'examples').mkdir(exist_ok=True)
@@ -60,7 +60,7 @@ try:
 except ImportError:
     autodoc_mock_imports = ['torch']
 autodoc_member_order = 'bysource'
-autodoc_default_options = {'members': True, 'undoc-members': True, 'show-inheritance': True}
+autodoc_default_options = {'members': True, 'undoc-members': True, 'show-inheritance': True, 'inherited-members': True}
 autodoc_typehints = 'description'
 
 intersphinx_mapping = {

@@ -9,7 +9,7 @@ A calculation with {class}`pydftlj.dft.DFT` follows a fixed order of calls:
 
 1. `DFT(functional=..., device=..., precision=..., lanczos=..., kernel=..., eos=...)`
 2. `set_gridsize(delta)` or `set_number_of_gridpoints(N)`
-3. `set_fluid_properties(sigma, epsilon, cut_off, shift_cutoff)`
+3. `set_fluid_properties(sigma, epsilon, mass, cut_off, shift_cutoff, D)`
 4. `set_geometry(lengths=...)`: a scalar length gives a planar geometry (one grid point along $y$ and $z$); a tuple
    `(Lx, Ly, Lz)` gives a 3D box.
 5. `set_external_potential(Vext)` (optional), **before** `set_temperature`, which defines the region where the fluid is

@@ -32,7 +32,7 @@ be changed with the `psi` option.
 
 ## Modified mean-field approximation (`+MMFA`)
 
-The `MMFA` functional (Soares et al., 2021, 2023) combines the mean-field term, which carries the long-range structure
+The `MMFA` functional (Soares et al., 2023) combines the mean-field term, which carries the long-range structure
 of the potential, with a local correlation correction:
 
 $$
@@ -71,8 +71,6 @@ the cut fluid. The classes are documented in {mod}`pydftlj.eos`.
 
 - E. Sauer and J. Gross, Ind. Eng. Chem. Res. **56**, 4119 (2017). <https://doi.org/10.1021/acs.iecr.6b04551>
 - G. Shen, X. Ji and X. Lu, J. Chem. Phys. **138**, 224706 (2013). <https://doi.org/10.1063/1.4808160>
-- E. do A. Soares, A. G. Barreto and F. W. Tavares, Fluid Phase Equilib. **542-543**, 113095 (2021).
-  <https://doi.org/10.1016/j.fluid.2021.113095>
 - E. do A. Soares, A. G. Barreto and F. W. Tavares, Fluid Phase Equilib. **574**, 113887 (2023).
   <https://doi.org/10.1016/j.fluid.2023.113887>
 - J. K. Johnson, J. A. Zollweg and K. E. Gubbins, Mol. Phys. **78**, 591 (1993).

@@ -47,4 +47,6 @@ dft.set_initial_condition('idealgas')
 - With the full LJ potential (no cut-off) the $r^{-6}$ tail beyond the grid is not represented; the error decreases
   as $R^{-3}$ with the size of the grid.
 - The [radial distribution function example](../examples/Example4-RadialDistributionFunction) compares the radial and
-  3D solvers on the same problems: the shell averages of the 3D profiles agree with the radial ones to $10^{-4}$.
+  3D solvers on the same problems. The shell averages of the 3D profiles ($\Delta = 0.1\sigma$) agree with the converged radial
+  ones to about $10^{-4}$ for the supercritical LJ states, to $10^{-3}$ for liquid argon near the triple point (MFA and WDA), and
+  only to $10^{-1}$ next to the contact of hard spheres at $\rho_b\sigma^3 = 0.9$, where the 3D grid is not converged.

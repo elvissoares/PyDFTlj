@@ -38,7 +38,7 @@ Hard-sphere fluid near a hard wall <examples/Example2-HSfluid-Hardwall3D>
 LJ fluid near a hard wall and in a slit pore <examples/Example3-LJfluid-Hardwall3D>
 Radial distribution function: 3D and radial solvers <examples/Example4-RadialDistributionFunction>
 Adsorption of methane in MOF-5 <examples/Example5-Adsorption3D_CH4_on_MOFs>
-Adsorption of methane in an amorphous carbon <examples/Example6-Adsorption3D_CH4_on_aCarbon_Bathia>
+Adsorption of methane in an amorphous carbon <examples/Example6-Adsorption3D_CH4_on_aCarbon_Bhatia>
 Planar vapor-liquid interface <examples/Example7-LJfluid-VaporLiquidInterface>
 ```
 
