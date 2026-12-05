@@ -1,0 +1,18 @@
+# Methane adsorption in IRMOF-1 (MOF-5)
+# Reference: Keskin et al. (2016) (no DOI in the original spreadsheet)
+# Columns: as in the original spreadsheet, with units
+# Converted on 2026-12-04 from: CH4-MOF-isotherm-Keskin2016.xls (sheet IRMOF-1)
+Pressure (bar),Excess adsorption (mmol/g)
+0.8944,0.3491
+0.9955,0.3731
+1.9965,0.7999
+2.9884,1.1783
+3.9905,1.5798
+4.9617,1.9692
+5.9957,2.382
+6.9662,2.7357
+8.0077,3.1248
+8.9459,3.5019
+9.923,3.879
+20.0011,7.1425
+30.0766,9.5689

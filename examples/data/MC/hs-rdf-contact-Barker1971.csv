@@ -1,0 +1,18 @@
+# Contact value g(sigma+) of the radial distribution function of the hard-sphere fluid (reduced units: sigma = 1)
+# Method: Monte Carlo simulation
+# Reference: J. A. Barker and D. Henderson, Mol. Phys. 21, 187 (1971), https://doi.org/10.1080/00268977100101331 (the original spreadsheet had no reference; this is the one cited in Example4)
+# Columns: rho_b = bulk density, g_contact = g(sigma+)
+# Converted on 2026-12-04 from: MCdata-radialdistribution-hardsphere-Barker1971.xls (sheet radialdistributionfunction_atsigma)
+rho_b,g_contact
+0.2,1.339
+0.3,1.548
+0.4,1.811
+0.5,2.116
+0.6,2.561
+0.65,2.862
+0.7,3.157
+0.75,3.522
+0.8,3.971
+0.85,4.466
+0.9,5.147
+0.925,5.48

@@ -118,34 +118,33 @@ git clone https://github.com/elvissoares/PyDFTlj
 
 The, you can access our [examples](https://github.com/elvissoares/PyDFTlj/tree/master/examples) folder and you can find different applications of the PyDFTlj. 
 
-### Lennard-Jones equation of State (Example1-Phasediagram-Methane.ipynb)
+### Lennard-Jones equation of state ([Example1-Phasediagram.ipynb](https://github.com/elvissoares/PyDFTlj/blob/master/examples/Example1-Phasediagram.ipynb))
 
-|![Figure1](https://github.com/elvissoares/PyDFTlj/blob/master/examples/figures/phasediagram_lennardjones.png)|![Figure2](https://github.com/elvissoares/PyDFTlj/blob/master/examples/figures/pressure_lennardjones.png)|
-|:--:|:--:|
-| <b>Fig.1 - The phase diagram of the LJ fluid. The curve represents the MBWR EoS[^1]. </b>| <b>Fig.2 - The saturation pressure as a function of the inverse of the temperature. </b>|
-
-### Confined LJ fluid (Example2-Hardwall3D.ipynb)
-
-|![Figure3](https://github.com/elvissoares/PyDFTlj/tree/master/examples/figures/lj1d-hardwall-rhob=0.5-T=1.35.png)|
+|![Figure1](https://raw.githubusercontent.com/elvissoares/PyDFTlj/master/examples/figures/phasediagram_lennardjones.png)|
 |:--:|
-| <b>Fig.3 - The density profiles of LJ fluid near a hardwall with reduce temperature T*=1.35 and reduced density of ρ*=0.5. Symbols: MC  data. Lines: Different DFT formulations. </b>| 
+| <b>Fig.1 - Left: phase diagram of the LJ fluid. Lines: binodal, spinodal and critical point of the JZG EoS[^1], and the binodal of May & Mausbach (dotted). Symbols: simulation data for the vapor-liquid and solid-fluid coexistence. Right: saturation pressure as a function of the inverse temperature.</b>|
 
-|![Figure4](https://github.com/elvissoares/PyDFTlj/tree/master/examples/figures/lj1d-slitpore-steele-T1.2-rhob0.5925.png)|
+### LJ fluid near a hard wall and in slit pores ([Example3-LJfluid-Hardwall3D.ipynb](https://github.com/elvissoares/PyDFTlj/blob/master/examples/Example3-LJfluid-Hardwall3D.ipynb))
+
+|![Figure2](https://raw.githubusercontent.com/elvissoares/PyDFTlj/master/examples/figures/lj-hardwall-T1.35.png)|
 |:--:|
-| <b>Fig.4 - The density profiles of LJ fluid confined in slit-like pores at reduced density of ρ*=0.5925 and reduced temperature of T*=1.2 for pore size of H = 7.5, 4.0, 3.0, 1.8$\sigma$. Symbols: MC data. Lines: Different DFT formulations. </b>| 
+| <b>Fig.2 - Density profiles of the LJ fluid near a hard wall at reduced temperature T*=1.35 and reduced bulk densities ρ*=0.5, 0.65 and 0.82. Symbols: MC data. Lines: WBI functional with the MFA, WDA and MMFA attractive terms.</b>|
 
-### LJ fluid Radial Distribution Function ([Example4-RadialDistributionFunction.ipynb](https://github.com/elvissoares/PyDFTlj/blob/master/examples/Example4-RadialDistributionFunction.ipynb))
-
-|![Figure7](https://github.com/elvissoares/PyDFTlj/blob/master/examples/figures/lj1d-argon-correlation.png)|
+|![Figure3](https://raw.githubusercontent.com/elvissoares/PyDFTlj/master/examples/figures/lj-slitpore-steele-T1.2-rhob0.5925.png)|
 |:--:|
-|<b>Fig.7 - The radial distribution function of LJ fluid at reduced density of ρ*=0.84 and reduced temperature of T*=0.71. Symbols: MC data. Lines: Different DFT formulations.  </b>|
+| <b>Fig.3 - Density profiles of the LJ fluid confined in slit pores with Steele walls at reduced temperature T*=1.2 and reduced bulk density ρ*=0.5925, for pore widths H = 7.5, 4.0, 3.0 and 1.8σ. Symbols: GEMC data. Lines: WBI functional with the MFA, WDA and MMFA attractive terms.</b>|
+
+### LJ fluid radial distribution function ([Example4-RadialDistributionFunction.ipynb](https://github.com/elvissoares/PyDFTlj/blob/master/examples/Example4-RadialDistributionFunction.ipynb))
+
+|![Figure4](https://raw.githubusercontent.com/elvissoares/PyDFTlj/master/examples/figures/lj-rdf-argon-rhob0.84-T0.71.png)|
+|:--:|
+|<b>Fig.4 - Radial distribution function of liquid argon at reduced temperature T*=0.71 and reduced density ρ*=0.84 from the Percus test-particle method, with the 3D and the radial solvers, for the WBI functional with the MFA, WDA and MMFA attractive terms. Symbols: argon data from Verlet (1968), with r converted using σ = 3.405 Å. Bottom: difference between the radial and the 3D solutions.</b>|
 
 ### Adsorption of CH4 inside MOF-5 ([Example5-Adsorption3D_CH4_on_MOFs.ipynb](https://github.com/elvissoares/PyDFTlj/blob/master/examples/Example5-Adsorption3D_CH4_on_MOFs.ipynb))
 
-
-|![Figure8](https://github.com/elvissoares/PyDFTlj/blob/master/examples/figures/CH4-MOF5-300K.png)|
+|![Figure5](https://raw.githubusercontent.com/elvissoares/PyDFTlj/master/examples/figures/CH4-MOF5-300K.png)|
 |:--:|
-|<b>Fig.8 - Excess adsorbed quantity of CH4 inside the MOF-5 at 300 K. Symbols: MC data. Lines: Different DFT formulations.  </b>|
+|<b>Fig.5 - Excess adsorption of CH4 inside MOF-5 at 300 K. Symbols: experimental and GCMC data. Line: cDFT with the aWBI+MMFA functional.</b>|
 
 ----
 ## References

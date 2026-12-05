@@ -1,8 +1,23 @@
+"""Bulk equations of state of hard spheres and Lennard-Jones fluids, and vapor-liquid equilibrium.
+
+- :class:`HSEOS`: homogeneous limit of the FMT functionals (Percus-Yevick for ``RF``, Carnahan-Starling for ``WBI``
+  and ``WBII``).
+- :class:`LJEOS`: modified Benedict-Webb-Rubin (MBWR) equation of state of the full LJ fluid, with the parameters of
+  Johnson, Zollweg and Gubbins (1993), https://doi.org/10.1080/00268979300100411, or of May and Mausbach (2012),
+  https://doi.org/10.1103/PhysRevE.85.031201.
+- :class:`LJcutEOS`: MBWR plus a mean-field correction for the truncated (and shifted) potential.
+- :class:`PeTSEOS`: PeTS equation of state of the LJ fluid truncated and shifted at 2.5 sigma (Heier et al., 2018),
+  https://doi.org/10.1080/00268976.2018.1447153.
+
+Densities must be ``torch.float64`` tensors; the free-energy densities, chemical potentials and pressures are in the
+energy unit of ``epsilon`` (and ``kT``) and the length unit of ``sigma``.
+"""
+
 import numpy as np
 import torch
 from torch import exp, log
 from scipy import optimize
-from .aux import phi1func,dphi1dnfunc,phi2func,dphi2dnfunc, phi3func, dphi3dnfunc, uatt_moments
+from .aux import phi1func,dphi1dnfunc,phi2func,dphi2dnfunc, phi3func, dphi3dnfunc, uatt_moments, fmt_phi_functions
 # Author: Elvis do A. Soares
 # Github: @elvissoares
 # Date: 2023-02-23
@@ -11,30 +26,67 @@ from .aux import phi1func,dphi1dnfunc,phi2func,dphi2dnfunc, phi3func, dphi3dnfun
 " The hard-Spheres equation of state"
 ###############################################################
 class HSEOS():
+    """Equation of state of hard spheres in the homogeneous limit of an FMT functional.
+
+    Parameters
+    ----------
+    sigma : float, default 1.0
+        Hard-sphere diameter.
+    model : str, default 'WBI'
+        FMT functional (``'RF'``, ``'WBI'``, ``'WBII'`` or the antisymmetrized versions). ``RF`` gives the Percus-Yevick
+        (compressibility) equation of state; ``WBI`` and ``WBII`` give Carnahan-Starling.
+    """
     def __init__(self,sigma=1.0,model='WBI'):
         self.sigma = sigma
         self.model = model
 
     def weigthed_densities(self,rho):
+        """Weighted densities of the uniform fluid and the FMT functions of the packing fraction (stored as attributes).
+
+        Parameters
+        ----------
+        rho : torch.Tensor
+            Density.
+        """
         self.n3 = rho*np.pi*self.sigma**3/6
         self.n2 = rho*np.pi*self.sigma**2
         self.n1 = rho*self.sigma/2
         self.n0 = rho
 
-        self.phi1 = phi1func(self.n3)
-        self.dphi1dn3 = dphi1dnfunc(self.n3)
-        self.phi2 = phi2func(self.n3,model=self.model)
-        self.dphi2dn3 = dphi2dnfunc(self.n3,model=self.model)
-        self.phi3 = phi3func(self.n3,model=self.model)
-        self.dphi3dn3 = dphi3dnfunc(self.n3,model=self.model)
+        (self.phi1, self.dphi1dn3, self.phi2, self.dphi2dn3,
+         self.phi3, self.dphi3dn3) = fmt_phi_functions(self.n3, model=self.model)
 
     # the excess free enery density
     def betaf(self,rho):
+        r"""Excess free-energy density divided by ``kT``.
+
+        Parameters
+        ----------
+        rho : torch.Tensor
+            Density.
+
+        Returns
+        -------
+        torch.Tensor
+            :math:`\beta f_{exc}(\rho)`.
+        """
         self.weigthed_densities(rho)
         return self.n0*self.phi1 + self.phi2*self.n1*self.n2 + self.phi3*self.n2**3
     
     # the excess chemical potential
     def betamu(self,rho):
+        r"""Excess chemical potential divided by ``kT``.
+
+        Parameters
+        ----------
+        rho : torch.Tensor
+            Density.
+
+        Returns
+        -------
+        torch.Tensor
+            :math:`\beta \mu_{exc}(\rho)`.
+        """
         self.weigthed_densities(rho)
         dPhidn0 = self.phi1
         dPhidn1 = self.n2*self.phi2
@@ -44,6 +96,21 @@ class HSEOS():
 
 
 def BHdiameter(kT,sigma=1.0,epsilon=1.0):
+    r"""Barker-Henderson effective hard-sphere diameter of the LJ fluid, from a fit in the reduced temperature.
+
+    Parameters
+    ----------
+    kT : float
+        Temperature.
+    sigma, epsilon : float, default 1.0
+        LJ parameters.
+
+    Returns
+    -------
+    float
+        :math:`d = \sigma\,(1 + 0.2977 T^*)/(1 + 0.33163 T^* + 1.0477\times 10^{-3} T^{*2})`, with
+        :math:`T^* = kT/\epsilon`.
+    """
     kTstar = kT/epsilon
     return sigma*(1+0.2977*kTstar)/(1+0.33163*kTstar+1.0477e-3*kTstar**2)
 
@@ -103,6 +170,22 @@ B_TERMS = ((0, 19, -2), (0, 20, -3),                                    # b1 = x
            (5, 29, -2), (5, 30, -3), (5, 31, -4))                       # b6 = x30/T^2 + x31/T^3 + x32/T^4
 
 def mbwr_parameters(model):
+    """The 32 parameters of the MBWR equation of state.
+
+    Parameters
+    ----------
+    model : {'MBWR', 'NewMBWR'}
+        ``'MBWR'``: Johnson, Zollweg and Gubbins (1993); ``'NewMBWR'``: May and Mausbach (2012).
+
+    Returns
+    -------
+    tuple of float
+
+    Raises
+    ------
+    ValueError
+        For an unknown model.
+    """
     try:
         return MBWR_PARAMETERS[model]
     except KeyError:
@@ -115,12 +198,21 @@ def _coefficients(terms, n, x, kTstar):
     return c
 
 def acoef(kTstar, model='MBWR'):
+    r"""Coefficients :math:`a_1, \dots, a_8` of the MBWR equation of state at a reduced temperature (Table 5 of Johnson et
+    al., 1993).
+    """
     return _coefficients(A_TERMS, 8, mbwr_parameters(model), kTstar)
 
 def bcoef(kTstar, model='MBWR'):
+    r"""Coefficients :math:`b_1, \dots, b_6` of the MBWR equation of state at a reduced temperature (Table 6 of Johnson et
+    al., 1993).
+    """
     return _coefficients(B_TERMS, 6, mbwr_parameters(model), kTstar)
 
 def Gfunc(rhostar):
+    r"""Functions :math:`G_1, \dots, G_6` of the reduced density in the MBWR equation of state (Johnson et al.,
+    1993).
+    """
     gamma = 3.0
     F = exp(-gamma*rhostar**2)
     G = [-torch.expm1(-gamma*rhostar**2)/(2*gamma)]   # (1-F)/(2*gamma) without cancellation at low density
@@ -129,6 +221,7 @@ def Gfunc(rhostar):
     return G
 
 def dGfuncdrhos(rhostar):
+    """First derivatives of :func:`Gfunc` with respect to the reduced density."""
     gamma = 3.0
     F = exp(-gamma*rhostar**2)
     dFdrhos = -2*gamma*rhostar*F
@@ -141,6 +234,7 @@ def dGfuncdrhos(rhostar):
     return [G1,G2,G3,G4,G5,G6]
 
 def d2Gfuncdrhos(rhostar):
+    """Second derivatives of :func:`Gfunc` with respect to the reduced density."""
     gamma = 3.0
     F = exp(-gamma*rhostar**2)
     dFdrhos = -2*gamma*rhostar*F
@@ -154,6 +248,7 @@ def d2Gfuncdrhos(rhostar):
     return [G1,G2,G3,G4,G5,G6]
 
 def d3Gfuncdrhos(rhostar):
+    """Third derivatives of :func:`Gfunc` with respect to the reduced density."""
     gamma = 3.0
     F = exp(-gamma*rhostar**2)
     dFdrhos = -2*gamma*rhostar*F
@@ -167,51 +262,123 @@ def d3Gfuncdrhos(rhostar):
     G6 = -(d3Fdrhos*rhostar**10+30*d2Fdrhos*rhostar**9+270*dFdrhos*rhostar**8+720*F*rhostar**7-10*G5)/(2*gamma)
     return [G1,G2,G3,G4,G5,G6]
 
+def _mbwr_terms(rhostar, a, b, derivative=False):
+    r"""Residual Helmholtz energy per particle of the MBWR equation of state, in units of epsilon, and optionally its
+    derivative with respect to the reduced density.
+
+    :math:`f = \sum_{i=1}^{8} a_i\rho^{i}/i + \sum_{i=1}^{6} b_i G_i(\rho)` and
+    :math:`df/d\rho = \sum_i a_i\rho^{i-1} + \sum_i b_i G_i'(\rho)`. Same terms as :func:`Gfunc` and
+    :func:`dGfuncdrhos`, with the polynomials in Horner form and the powers of the density built by multiplication
+    (no general powers), which makes the evaluation on large grids several times cheaper.
+    """
+    gamma = 3.0
+    r = rhostar
+    r2 = r*r
+    p = a[7]/8
+    for i in range(6, -1, -1):
+        p = p*r + a[i]/(i+1)
+    f = p*r
+    F = exp(-gamma*r2)
+    G = -torch.expm1(-gamma*r2)/(2*gamma)        # G_1 = (1-F)/(2 gamma) without cancellation at low density
+    f = f + b[0]*G
+    if derivative:
+        q = a[7]
+        for i in range(6, -1, -1):
+            q = q*r + a[i]
+        dF = -2*gamma*r*F
+        dG = -dF/(2*gamma)
+        df = q + b[0]*dG
+        r2im1 = r                                  # rho^(2i-1)
+    else:
+        df = None
+    r2i = r2                                       # rho^(2i)
+    for i in range(1, 6):
+        if derivative:
+            dG = -(dF*r2i + (2*i)*F*r2im1 - (2*i)*dG)/(2*gamma)
+            df = df + b[i]*dG
+            r2im1 = r2im1*r2
+        G = -(F*r2i - (2*i)*G)/(2*gamma)
+        f = f + b[i]*G
+        r2i = r2i*r2
+    return f, df
+
 " The Lennard Jones equation of state"
 
 ###############################################################
 class LJEOS():
+    """MBWR equation of state of the full Lennard-Jones fluid.
+
+    Parameters
+    ----------
+    sigma : float, default 1.0
+        LJ diameter.
+    epsilon : float, default 1.0
+        LJ well depth.
+    model : {'MBWR', 'NewMBWR'}, default 'MBWR'
+        Parameter set: Johnson, Zollweg and Gubbins (1993), https://doi.org/10.1080/00268979300100411, or May and
+        Mausbach (2012), https://doi.org/10.1103/PhysRevE.85.031201.
+
+    Notes
+    -----
+    All methods take the density as a ``torch.float64`` tensor and the temperature ``kT`` in the energy unit of
+    ``epsilon``.
+    """
     def __init__(self,sigma=1.0,epsilon=1.0,model='MBWR'):
         self.sigma = sigma
         self.epsilon = epsilon
         self.model = model
-        
-    # the excess free enery density
-    def fexc(self,rho,kT):
+        self._ab_cache = None
+
+    def _ab(self,kT):
+        """MBWR coefficients a(T) and b(T), cached for the last temperature.
+
+        The phase-equilibrium routines evaluate the equation of state many times at the same temperatures, where the
+        coefficients (32 powers of kT) cost about as much as the rest of the evaluation. The cache holds one entry: a
+        float temperature is matched by value, a tensor by identity and version counter (so an in-place change is
+        detected); tensors that require gradients, and other types, are not cached.
+        """
+        cacheable = (torch.is_tensor(kT) and not kT.requires_grad) or isinstance(kT, (float, int, np.floating))
+        key = (self.epsilon, self.model)
+        c = getattr(self, '_ab_cache', None)
+        if cacheable and c is not None and c[0] == key:
+            if torch.is_tensor(kT):
+                if c[1] is kT and c[2] == kT._version:
+                    return c[3], c[4]
+            elif not torch.is_tensor(c[1]) and c[1] == kT:
+                return c[3], c[4]
         kTstar = kT/self.epsilon
-        rhostar = rho*self.sigma**3
         a = acoef(kTstar,self.model)
         b = bcoef(kTstar,self.model)
-        G = Gfunc(rhostar)
+        if cacheable:
+            self._ab_cache = (key, kT, kT._version if torch.is_tensor(kT) else None, a, b)
+        return a, b
 
-        fLJ = a[0]*rhostar + a[1]*rhostar**2/2+ a[2]*rhostar**3/3+a[3]*rhostar**4/4+a[4]*rhostar**5/5+a[5]*rhostar**6/6+a[6]*rhostar**7/7 + a[7]*rhostar**8/8
-        fLJ += b[0]*G[0]+b[1]*G[1]+b[2]*G[2]+b[3]*G[3]+b[4]*G[4]+b[5]*G[5]
+    # the excess free enery density
+    def fexc(self,rho,kT):
+        r"""Excess (residual) Helmholtz free energy per unit volume, :math:`f_{exc}(\rho, T)`."""
+        rhostar = rho*self.sigma**3
+        a, b = self._ab(kT)
+        fLJ, _ = _mbwr_terms(rhostar, a, b)
         return self.epsilon*rho*fLJ
 
     # the excess chemical potential
     def muexc(self,rho,kT):
-        kTstar = kT/self.epsilon
+        r"""Excess chemical potential, :math:`\mu_{exc} = \partial f_{exc}/\partial\rho`."""
         rhostar = rho*self.sigma**3
-        a = acoef(kTstar,self.model)
-        b = bcoef(kTstar,self.model)
-        G = Gfunc(rhostar)
-        dGdrhos = dGfuncdrhos(rhostar)
-        fLJ = a[0]*rhostar + a[1]*rhostar**2/2+ a[2]*rhostar**3/3+a[3]*rhostar**4/4+a[4]*rhostar**5/5+a[5]*rhostar**6/6+a[6]*rhostar**7/7 + a[7]*rhostar**8/8
-        fLJ += b[0]*G[0]+b[1]*G[1]+b[2]*G[2]+b[3]*G[3]+b[4]*G[4]+b[5]*G[5]
-        dfLJdrhostar = a[0] + a[1]*rhostar+ a[2]*rhostar**2+a[3]*rhostar**3+a[4]*rhostar**4+a[5]*rhostar**5+a[6]*rhostar**6 + a[7]*rhostar**7
-        dfLJdrhostar += b[0]*dGdrhos[0]+b[1]*dGdrhos[1]+b[2]*dGdrhos[2]+b[3]*dGdrhos[3]+b[4]*dGdrhos[4]+b[5]*dGdrhos[5]
+        a, b = self._ab(kT)
+        fLJ, dfLJdrhostar = _mbwr_terms(rhostar, a, b, derivative=True)
         return self.epsilon*(fLJ+rhostar*dfLJdrhostar)
 
      # the excess pressure
     def pexc(self,rho,kT):
+        r"""Excess pressure, :math:`p_{exc} = \rho\,\mu_{exc} - f_{exc}`."""
         return (-self.fexc(rho,kT)+self.muexc(rho,kT)*rho)
 
     # the derivative of the excess pressure
     def dpexcdrho(self,rho,kT):
-        kTstar = kT/self.epsilon
+        """Derivative of the excess pressure with respect to the density."""
         rhostar = rho*self.sigma**3
-        a = acoef(kTstar,self.model)
-        b = bcoef(kTstar,self.model)
+        a, b = self._ab(kT)
         dGdrhos = dGfuncdrhos(rhostar)
         d2Gdrhos = d2Gfuncdrhos(rhostar)
         dfLJdrhostar = a[0] + a[1]*rhostar+ a[2]*rhostar**2+a[3]*rhostar**3+a[4]*rhostar**4+a[5]*rhostar**5+a[6]*rhostar**6 + a[7]*rhostar**7
@@ -222,10 +389,9 @@ class LJEOS():
 
     # the derivative of the excess pressure
     def d2pexcdrho2(self,rho,kT):
-        kTstar = kT/self.epsilon
+        """Second derivative of the excess pressure with respect to the density."""
         rhostar = rho*self.sigma**3
-        a = acoef(kTstar,self.model)
-        b = bcoef(kTstar,self.model)
+        a, b = self._ab(kT)
         dGdrhos = dGfuncdrhos(rhostar)
         d2Gdrhos = d2Gfuncdrhos(rhostar)
         d3Gdrhos = d3Gfuncdrhos(rhostar)
@@ -238,46 +404,117 @@ class LJEOS():
         return self.epsilon*((3*d2fLJdrhostar+rhostar*d3fLJdrhostar)*rhostar+2*dfLJdrhostar+rhostar*d2fLJdrhostar)*self.sigma**3
 
     def f(self,rho,kT,l_de_Broglie=1.0):
+        """Helmholtz free energy per unit volume, ideal gas included.
+
+        Parameters
+        ----------
+        rho : torch.Tensor
+            Density.
+        kT : float
+            Temperature.
+        l_de_Broglie : float, default 1.0
+            Thermal de Broglie wavelength, in the length unit of ``sigma``.
+        """
         return kT*rho*(log(rho*l_de_Broglie**3)-1) + self.fexc(rho,kT)
 
     def mu(self,rho,kT,l_de_Broglie=1.0):
+        """Chemical potential, ideal gas included.
+
+        Parameters
+        ----------
+        rho : torch.Tensor
+            Density.
+        kT : float
+            Temperature.
+        l_de_Broglie : float, default 1.0
+            Thermal de Broglie wavelength, in the length unit of ``sigma``.
+        """
         return kT*log(rho*l_de_Broglie**3) + self.muexc(rho,kT)
 
     def p(self,rho,kT):
+        r"""Pressure, :math:`p = \rho kT + p_{exc}`."""
         return kT*rho + self.pexc(rho,kT)
         
     def dpdrho(self,rho,kT): 
+        """Derivative of the pressure with respect to the density."""
         return kT + self.dpexcdrho(rho,kT)
 
     def d2pdrho2(self,rho,kT): 
+        """Second derivative of the pressure with respect to the density."""
         return self.d2pexcdrho2(rho,kT)
 
     def VLE(self,kTmin=0.62):
+        """Vapor-liquid coexistence curve from the critical point down to ``kTmin``; see
+        :func:`Calculate_VaporLiquidEquilibria`.
+        """
         return Calculate_VaporLiquidEquilibria(self,kTmin=kTmin)
 
     def coexistence(self,kT):
+        """Vapor-liquid coexistence at one temperature; see :func:`Calculate_Coexistence`.
+
+        Returns
+        -------
+        tuple of float
+            ``(rhov, rhol, p, mu)``.
+        """
         return Calculate_Coexistence(self,kT)
 
+    def coexistence_curve(self,kT,rhomax=1.1,npoints=2000):
+        """Vapor-liquid coexistence and spinodals at many temperatures at once; see
+        :func:`Calculate_CoexistenceCurve`.
+
+        Returns
+        -------
+        dict of numpy.ndarray
+            ``kT``, ``rhov``, ``rhol``, ``p``, ``mu``, ``rhosv``, ``rhosl``, ``nloops``, ``converged``; NaN where there is
+            no coexistence.
+        """
+        return Calculate_CoexistenceCurve(self,kT,rhomax=rhomax,npoints=npoints)
+
     def spinodals(self,kT):
+        """Spinodal densities at one temperature; see :func:`Calculate_Spinodals`."""
         return Calculate_Spinodals(self,kT)
 
     def critical_point(self):
+        """Critical point; see :func:`Calculate_CriticalPoint`.
+
+        Returns
+        -------
+        tuple of float
+            ``(rhoc, kTc, pc)``.
+        """
         return Calculate_CriticalPoint(self)
 
 " The Lennard-Jones equation of state with a mean-field correction for a cut (and shifted) potential"
 
 ###############################################################
 class LJcutEOS(LJEOS):
-    """Johnson-Zollweg-Gubbins EoS of the full LJ fluid plus a mean-field term for the cut potential,
+    r"""MBWR equation of state of the full LJ fluid plus a mean-field term for the truncated potential.
 
-        f = f_LJ + delta * rho^2 ,   delta in units of epsilon*sigma^3.
+    The free-energy density is :math:`f = f_{LJ} + \delta\,\rho^2`, with :math:`\delta` in units of
+    :math:`\epsilon\sigma^3`.
 
-    correction = 'BH'      : delta = 2*pi*int_sigma^inf (u_cut - u_LJ) r^2 dr, the shift counted from sigma.
-                             It is the bulk limit of the MMFA functional when only the mean-field term
-                             is cut (case A1 of the LJTS study).
-               = 'Johnson' : delta = 2*pi*int_0^inf (u_cut - u_LJ) r^2 dr, the shift counted from zero,
-                             as proposed by Johnson, Zollweg and Gubbins (1993).
-    For cutoff = 2.5*sigma with shift: delta = 1.03522 ('BH') and 1.06940 ('Johnson').
+    Parameters
+    ----------
+    sigma, epsilon : float, default 1.0
+        LJ parameters.
+    cutoff : float, default 2.5
+        Cut-off radius.
+    shift_cutoff : bool, default True
+        Shift the potential to zero at the cut-off.
+    model : {'MBWR', 'NewMBWR'}, default 'MBWR'
+        Parameter set of the full LJ fluid.
+    correction : {'BH', 'Johnson'}, default 'BH'
+        ``'BH'``: :math:`\delta = 2\pi\int_\sigma^\infty (u_{cut} - u_{LJ})\,r^2 dr`, the shift counted from
+        :math:`\sigma`; it is the bulk limit of the MMFA functional when only the mean-field term is cut. ``'Johnson'``:
+        :math:`\delta = 2\pi\int_0^\infty (u_{cut} - u_{LJ})\,r^2 dr`, the shift counted from zero, as proposed by
+        Johnson, Zollweg and Gubbins (1993). For ``cutoff = 2.5`` with shift, :math:`\delta = 1.03522` (``'BH'``) and
+        :math:`1.06940` (``'Johnson'``).
+
+    Raises
+    ------
+    ValueError
+        For an unknown correction.
     """
     def __init__(self,sigma=1.0,epsilon=1.0,cutoff=2.5,shift_cutoff=True,model='MBWR',correction='BH'):
         super().__init__(sigma=sigma,epsilon=epsilon,model=model)
@@ -315,6 +552,19 @@ bpets = (0.664852128,2.10733079,-9.597951213,-17.37871193,30.17506222,209.394290
 cpets = (0.127112544,3.052785558)
 
 def PeTSdiameter(kT,sigma=1.0,epsilon=1.0):
+    r"""Effective hard-sphere diameter of the PeTS equation of state, :math:`d = \sigma\,[1 - c_1\exp(-c_2\epsilon/kT)]`.
+
+    Parameters
+    ----------
+    kT : float
+        Temperature.
+    sigma, epsilon : float, default 1.0
+        LJ parameters.
+
+    Returns
+    -------
+    float
+    """
     return sigma*(1.0-cpets[0]*np.exp(-cpets[1]*epsilon/kT))
 
 def _polyders(coefs,x,nder=3):
@@ -334,12 +584,19 @@ _binom = ((1,),(1,1),(1,2,1),(1,3,3,1))
 
 ###############################################################
 class PeTSEOS(LJEOS):
-    """PeTS equation of state (Heier et al., 2018) with the same interface of LJEOS.
+    r"""PeTS equation of state of the LJ fluid truncated and shifted at 2.5 sigma.
 
-    a_res/kT = a_hs(eta)/kT + rho*[A1(eta)/T + A2(eta)/T^2], reduced units, with
-    eta = pi*rho*d^3/6, d = 1 - c1*exp(-c2/T), a_hs/kT = (4 eta - 3 eta^2)/(1 - eta)^2,
-    A1 = -2 pi I1(eta), A2 = -pi I2(eta)/[1 + (8 eta - 2 eta^2)/(1 - eta)^4].
-    Valid only for the cut-off radius 2.5 sigma with shift.
+    Perturbation theory of Heier et al. (2018), https://doi.org/10.1080/00268976.2018.1447153, with the interface of
+    :class:`LJEOS`. In reduced units,
+    :math:`a_{res}/kT = a_{hs}(\eta)/kT + \rho\,[A_1(\eta)/T + A_2(\eta)/T^2]`, with :math:`\eta = \pi\rho d^3/6`,
+    :math:`d = 1 - c_1\exp(-c_2/T)`, :math:`a_{hs}/kT = (4\eta - 3\eta^2)/(1 - \eta)^2`, :math:`A_1 = -2\pi I_1(\eta)`
+    and :math:`A_2 = -\pi I_2(\eta)/[1 + (8\eta - 2\eta^2)/(1 - \eta)^4]`. Valid only for the cut-off radius 2.5 sigma
+    with shift.
+
+    Parameters
+    ----------
+    sigma, epsilon : float, default 1.0
+        LJ parameters.
     """
     def __init__(self,sigma=1.0,epsilon=1.0):
         self.sigma = sigma
@@ -349,6 +606,7 @@ class PeTSEOS(LJEOS):
         self.shift_cutoff = True
 
     def diameter(self,kT):
+        """Effective hard-sphere diameter at the temperature ``kT``; see :func:`PeTSdiameter`."""
         return PeTSdiameter(kT,sigma=self.sigma,epsilon=self.epsilon)
 
     # g = a_res/kT per particle as a function of eta, and its derivatives up to third order
@@ -405,6 +663,9 @@ class PeTSEOS(LJEOS):
 
 # Objective function to critical point
 def objective_cr(x,eos):
+    r"""Residuals :math:`(\partial p/\partial\rho, \partial^2 p/\partial\rho^2)` at ``x = (rho, kT)``, zero at the critical
+    point.
+    """
     [rho,kT] = x
     # convert rho to tensor
     rho = torch.tensor(rho, dtype=torch.float64)
@@ -412,6 +673,7 @@ def objective_cr(x,eos):
 
 # Objective function to vapor-liquid equilibria
 def objective(x,kT,eos):
+    r"""Residuals :math:`(\mu_l - \mu_v, p_l - p_v)` at ``x = (rhov, rhol)`` and temperature ``kT``, zero at coexistence."""
     [rhov,rhol] = x
     rhov = torch.tensor(rhov, dtype=torch.float64)
     rhol = torch.tensor(rhol, dtype=torch.float64)
@@ -419,27 +681,55 @@ def objective(x,kT,eos):
 
 # Vapor-liquid equilibrium  
 def Calculate_VaporLiquidEquilibria(eos,kTmin=0.62):
+    """Vapor-liquid coexistence curve, from the critical point down to ``kTmin``.
+
+    The temperatures go down from the critical one in steps of ``0.001*(kTc - kTmin*epsilon)`` while they are above
+    ``kTmin*epsilon`` (about 1000 temperatures for any ``epsilon``), and the coexistence at all of them is computed at
+    once by :func:`Calculate_CoexistenceCurve`.
+
+    Parameters
+    ----------
+    eos : LJEOS
+        Equation of state.
+    kTmin : float, default 0.62
+        Lowest temperature, in units of ``epsilon``.
+
+    Returns
+    -------
+    list
+        ``[rhoc, kTc, rho, kT, p]``: critical density and temperature, and the densities, temperatures and pressures
+        along the binodal (vapor branch from low to high temperature, then the liquid branch from high to low). The
+        first point of each branch is the critical point. Temperatures without coexistence between the outermost
+        branches of the isotherm are NaN.
+    """
     rhoc, kTc, pc = Calculate_CriticalPoint(eos)
-    kTarray = np.array([kTc])
-    rhovarray = np.array([rhoc])
-    rholarray = np.array([rhoc])
-    p_pcsafteos = np.array([eos.p(torch.tensor(rhoc, dtype=torch.float64),kTc).numpy()])
-    x = [0.8*rhoc,rhoc*1.2]
-    rhol = rhoc
-    kT = kTc
-    while kT > kTmin*eos.epsilon:
-        kT = kT - 0.001*(kTc-kTmin)
-        sol = optimize.root(objective, x, args=(kT,eos),method='lm')
-        [rhov,rhol] = sol.x
-        x = sol.x
-        kTarray=np.append(kTarray,kT)
-        rhovarray=np.append(rhovarray,rhov)
-        rholarray=np.append(rholarray,rhol)
-        p_pcsafteos=np.append(p_pcsafteos,eos.p(torch.tensor(rhol, dtype=torch.float64),kT).numpy())
-    return [rhoc,kTc,np.hstack((rhovarray[::-1],rholarray)),np.hstack((kTarray[::-1],kTarray)),np.hstack((p_pcsafteos[::-1],p_pcsafteos))] 
+    kT = [kTc]
+    t = kTc
+    while t > kTmin*eos.epsilon:
+        t = t - 0.001*(kTc-kTmin*eos.epsilon)
+        kT.append(t)
+    kT = np.array(kT)
+    c = Calculate_CoexistenceCurve(eos, kT[1:])
+    rhov = np.r_[rhoc, c['rhov']]
+    rhol = np.r_[rhoc, c['rhol']]
+    p = np.r_[float(eos.p(torch.tensor(rhoc, dtype=torch.float64), kTc)), c['p']]
+    return [rhoc,kTc,np.hstack((rhov[::-1],rhol)),np.hstack((kT[::-1],kT)),np.hstack((p[::-1],p))]
 
 def Calculate_CriticalPoint(eos, guess=None):
-    """Critical point (rhoc, kTc, pc) from dp/drho = d2p/drho2 = 0."""
+    r"""Critical point, where :math:`\partial p/\partial\rho = \partial^2 p/\partial\rho^2 = 0`.
+
+    Parameters
+    ----------
+    eos : LJEOS
+        Equation of state.
+    guess : sequence of float, optional
+        Initial ``(rho, kT)`` (default ``(0.3/sigma**3, 1.2*epsilon)``).
+
+    Returns
+    -------
+    tuple of float
+        ``(rhoc, kTc, pc)``.
+    """
     if guess is None:
         guess = [0.3/eos.sigma**3, 1.2*eos.epsilon]
     sol = optimize.root(objective_cr, guess, args=(eos), method='lm')
@@ -455,19 +745,60 @@ def _spinodal_brackets(eos, kT, rhomax, npoints):
     return rho, dp, idx
 
 def Calculate_Spinodals(eos, kT, rhomax=1.1, npoints=4000):
-    """Densities where dp/drho changes sign along the isotherm kT, in increasing order.
-    Two values mean a single van der Waals loop; four or more mean multiple loops;
-    none means a supercritical isotherm. rhomax is in units of 1/sigma^3.
-    An unpaired change at the highest densities (a loss of stability that is not recovered below rhomax,
-    outside the range of validity of the equation of state) is discarded."""
+    r"""Spinodal densities along an isotherm, where :math:`\partial p/\partial\rho` changes sign.
+
+    Two values mean a single van der Waals loop, four or more multiple loops, and none a supercritical isotherm. An
+    unpaired sign change at the highest densities (a loss of stability not recovered below ``rhomax``, outside the range
+    of validity of the equation of state) is discarded.
+
+    Parameters
+    ----------
+    eos : LJEOS
+        Equation of state.
+    kT : float
+        Temperature.
+    rhomax : float, default 1.1
+        Largest density searched, in units of ``1/sigma**3``.
+    npoints : int, default 4000
+        Points of the search grid.
+
+    Returns
+    -------
+    numpy.ndarray
+        Spinodal densities in increasing order.
+    """
     dpdrho = lambda rho: float(eos.dpdrho(torch.tensor(rho, dtype=torch.float64), kT))
     rho, dp, idx = _spinodal_brackets(eos, kT, rhomax, npoints)
     idx = idx[:2*(len(idx)//2)]
     return np.array([optimize.brentq(dpdrho, rho[i], rho[i+1]) for i in idx])
 
 def Calculate_Coexistence(eos, kT, rhomax=1.1, npoints=2000):
-    """Vapor-liquid coexistence at a given temperature.
-    Returns (rhov, rhol, p, mu). rhomax is in units of 1/sigma^3."""
+    """Vapor-liquid coexistence at one temperature.
+
+    The pressure at which the chemical potentials of the vapor and liquid branches are equal is found between the
+    spinodals; with more than one van der Waals loop the outermost branches are used, with a warning.
+
+    Parameters
+    ----------
+    eos : LJEOS
+        Equation of state.
+    kT : float
+        Temperature.
+    rhomax : float, default 1.1
+        Largest density searched, in units of ``1/sigma**3``.
+    npoints : int, default 2000
+        Points of the search grid.
+
+    Returns
+    -------
+    tuple of float
+        ``(rhov, rhol, p, mu)``.
+
+    Raises
+    ------
+    ValueError
+        Above the critical temperature, or when a spinodal lies beyond ``rhomax``.
+    """
     def val(fn, rho):
         return float(fn(torch.tensor(rho, dtype=torch.float64), kT))
     p = lambda rho: val(eos.p, rho)
@@ -507,3 +838,184 @@ def Calculate_Coexistence(eos, kT, rhomax=1.1, npoints=2000):
 
     rhov, rhol = rhov_of_p(pcoex), rhol_of_p(pcoex)
     return rhov, rhol, pcoex, mu(rhol)
+
+def _bracketed_newton(fun, lo, hi, x0=None, rtol=4*np.finfo(float).eps, xtol=0.0, floor=1e-10, maxiter=200):
+    r"""Elementwise root of ``fun`` in the brackets ``[lo, hi]`` by Newton steps safeguarded by bisection.
+
+    ``fun(x)`` returns ``(f, dfdx)`` for a tensor ``x``; ``f(lo)`` and ``f(hi)`` must have opposite signs elementwise.
+    A Newton step that leaves the current bracket, or is not finite, is replaced by bisection, and the bracket shrinks
+    at every iteration, so each element converges like Newton near its root and never leaves its bracket. An element
+    stops when the step is below ``xtol + rtol*|x|``, when ``f = 0``, when its bracket is that narrow, or when the
+    round-off floor of ``f`` is reached: a step already below ``floor*|x|`` that did not decrease ``|f|``, or a Newton
+    step below ``floor*|x|`` that leaves the bracket, which returns the end crossed (the equations of state lose digits by cancellation, so ``f`` is
+    noisy at a level well above machine precision, and an end of the bracket can be set at the root by that noise).
+
+    Returns
+    -------
+    x : torch.Tensor
+        The roots.
+    converged : torch.Tensor of bool
+    """
+    lo, hi = lo.clone(), hi.clone()
+    sign_lo = torch.sign(fun(lo)[0])
+    x = 0.5*(lo + hi) if x0 is None else torch.minimum(torch.maximum(x0, lo), hi)
+    done = torch.zeros_like(x, dtype=torch.bool)
+    f_prev = torch.full_like(x, np.inf)
+    step_prev = torch.full_like(x, np.inf)
+    for _ in range(maxiter):
+        f, df = fun(x)
+        stalled = (torch.abs(f) >= torch.abs(f_prev)) & (step_prev <= floor*torch.abs(x))
+        left = torch.sign(f) == sign_lo                # the root is to the right of x
+        lo = torch.where(left & ~done, x, lo)
+        hi = torch.where(~left & ~done, x, hi)
+        xn = x - f/df
+        bad = ~torch.isfinite(xn) | (xn <= lo) | (xn >= hi)
+        # a Newton step that lands just outside the bracket, within the round-off floor: the root is between x and the
+        # end that was crossed (set at the root by the noise of f, or the root itself), and that end is taken
+        at_end = bad & torch.isfinite(xn) & (torch.abs(xn - x) <= floor*torch.abs(x))
+        end = torch.where(xn >= hi, hi, lo)
+        xn = torch.where(bad, 0.5*(lo + hi), xn)
+        tol = xtol + rtol*torch.abs(xn)
+        conv = (torch.abs(xn - x) <= tol) | (f == 0) | (hi - lo <= tol) | stalled | at_end
+        xn = torch.where((f == 0) | stalled, x, torch.where(at_end, end, xn))
+        f_prev, step_prev = f, torch.abs(xn - x)
+        x = torch.where(done, x, xn)
+        done = done | conv
+        if bool(done.all()):
+            break
+    return x, done
+
+def Calculate_CoexistenceCurve(eos, kT, rhomax=1.1, npoints=2000):
+    r"""Vapor-liquid coexistence and spinodals at many temperatures at once.
+
+    Same formulation as :func:`Calculate_Coexistence`, evaluated for all temperatures together with vectorized calls to
+    the equation of state:
+
+    1. the sign changes of :math:`\partial p/\partial\rho` on a grid of ``npoints`` densities up to ``rhomax`` give the
+       spinodals (the outermost ones when the isotherm has more than one van der Waals loop; an unpaired change at the
+       highest densities bounds the liquid branch from above);
+    2. the spinodals are refined by Newton steps on :math:`\partial p/\partial\rho = 0`, safeguarded by bisection;
+    3. the coexistence pressure is the root of :math:`g(P) = \mu_l(P) - \mu_v(P)` between the spinodal pressures, found by
+       safeguarded Newton steps in :math:`\ln P` with the exact derivative :math:`dg/dP = 1/\rho_l - 1/\rho_v`
+       (Gibbs-Duhem at fixed temperature);
+    4. at each pressure, the densities of the vapor branch (in :math:`\ln\rho`, between ``1e-14/sigma**3`` and the vapor
+       spinodal) and of the liquid branch (between the liquid spinodal and the upper bound) are found by safeguarded
+       Newton steps on :math:`p(\rho) = P`.
+
+    Every root stays inside a bracket, as in the one-temperature routine, which remains the reference. Temperatures
+    without coexistence (supercritical, spinodal beyond ``rhomax``, or no coexistence between the outermost branches)
+    are returned as NaN, where :func:`Calculate_Coexistence` raises ``ValueError``.
+
+    Parameters
+    ----------
+    eos : LJEOS
+        Equation of state.
+    kT : array_like
+        Temperatures.
+    rhomax : float, default 1.1
+        Largest density searched, in units of ``1/sigma**3``.
+    npoints : int, default 2000
+        Points of the search grid.
+
+    Returns
+    -------
+    dict of numpy.ndarray
+        ``kT``; ``rhov``, ``rhol``, ``p``, ``mu`` at coexistence; ``rhosv``, ``rhosl``, the outermost spinodals;
+        ``nloops``, the number of van der Waals loops (sign-change pairs) on the grid; ``converged``, False where an
+        iteration reached its limit or there is no coexistence.
+    """
+    kT = np.atleast_1d(np.asarray(kT, dtype=float))
+    n = kT.size
+    out = {key: np.full(n, np.nan) for key in ('rhov', 'rhol', 'p', 'mu', 'rhosv', 'rhosl')}
+    out['kT'] = kT.copy()
+    out['nloops'] = np.zeros(n, dtype=int)
+    out['converged'] = np.zeros(n, dtype=bool)
+    T = lambda x: torch.as_tensor(x, dtype=torch.float64)
+
+    # 1. sign changes of dp/drho on the grid, all temperatures in one call
+    rho = np.linspace(1e-4, rhomax, npoints)/eos.sigma**3
+    dp = eos.dpdrho(T(rho)[None, :], T(kT)[:, None]).numpy()
+    change = np.sign(dp[:, 1:]) != np.sign(dp[:, :-1])
+    i1 = np.zeros(n, dtype=int); i2 = np.zeros(n, dtype=int)
+    rho_upper = np.full(n, rho[-1])
+    loop = np.zeros(n, dtype=bool)
+    multi = []
+    for j in range(n):
+        idx = np.flatnonzero(change[j])
+        if len(idx) % 2 == 1:
+            rho_upper[j] = rho[idx[-1]]
+        idx = idx[:2*(len(idx)//2)]
+        out['nloops'][j] = len(idx)//2
+        if len(idx) >= 2:
+            loop[j] = True
+            i1[j], i2[j] = idx[0], idx[-1]
+            if len(idx) > 2:
+                multi.append(kT[j])
+    if multi:
+        print(f"Warning: more than one van der Waals loop at kT = {np.round(multi, 4)}. "
+              "The coexistence is computed between the outermost branches.")
+    if not loop.any():
+        return out
+    sel = np.flatnonzero(loop)
+    t = T(kT[sel])
+
+    # 2. outermost spinodals
+    spin = lambda r: (eos.dpdrho(r, t), eos.d2pdrho2(r, t))
+    rhos_v, ok_v = _bracketed_newton(spin, T(rho[i1[sel]]), T(rho[i1[sel] + 1]))
+    rhos_l, ok_l = _bracketed_newton(spin, T(rho[i2[sel]]), T(rho[i2[sel] + 1]))
+    out['rhosv'][sel], out['rhosl'][sel] = rhos_v.numpy(), rhos_l.numpy()
+    pmax, pmin = eos.p(rhos_v, t), eos.p(rhos_l, t)
+    upper = T(rho_upper[sel])
+
+    # 3-4. coexistence pressure, with the branch densities at each pressure
+    out['converged'][sel] = False
+    plow = torch.clamp(pmin, min=0.0) + 1e-8*pmax
+    phigh = torch.minimum(pmax, eos.p(upper, t))*(1.0 - 1e-8)
+    rho_tiny = 1e-14/eos.sigma**3
+
+    def restrict(mask):
+        "keeps only the temperatures in mask (the others have no coexistence)"
+        nonlocal sel, t, rhos_v, rhos_l, upper, plow, phigh, ok_v, ok_l
+        m = mask.numpy()
+        sel, t, rhos_v, rhos_l, upper = sel[m], t[mask], rhos_v[mask], rhos_l[mask], upper[mask]
+        plow, phigh, ok_v, ok_l = plow[mask], phigh[mask], ok_v[mask], ok_l[mask]
+
+    def branches(P, guess=(None, None)):
+        def vap(s):
+            r = torch.exp(s)
+            return eos.p(r, t) - P, r*eos.dpdrho(r, t)
+        liq = lambda r: (eos.p(r, t) - P, eos.dpdrho(r, t))
+        if guess[0] is None:                           # ideal gas, inside the bracket
+            guess = (torch.log(torch.minimum(P/t, 0.5*rhos_v)), guess[1])
+        s, okv = _bracketed_newton(vap, torch.full_like(t, np.log(rho_tiny)), torch.log(rhos_v), guess[0])
+        rl, okl = _bracketed_newton(liq, rhos_l, upper, guess[1])
+        return torch.exp(s), rl, okv & okl, (s, rl)
+
+    g = lambda rv, rl: eos.mu(rl, t) - eos.mu(rv, t)
+    restrict(phigh > plow)
+    if len(sel) == 0:
+        return out
+    rv, rl, _, _ = branches(plow); g_low = g(rv, rl)
+    rv, rl, _, _ = branches(phigh); g_high = g(rv, rl)
+    valid = g_low*g_high <= 0
+    g_low, g_high = g_low[valid], g_high[valid]
+    restrict(valid)
+    if len(sel) == 0:
+        return out
+    # start of the outer iteration: linear interpolation of g in ln P between the brackets
+    s_low, s_high = torch.log(plow), torch.log(phigh)
+    s0 = s_low + (s_high - s_low)*g_low/(g_low - g_high)
+    state = {'guess': (None, None)}
+
+    def outer(s):
+        P = torch.exp(s)
+        rv, rl, _, state['guess'] = branches(P, state['guess'])
+        return g(rv, rl), P*(1/rl - 1/rv)
+
+    s, ok_p = _bracketed_newton(outer, s_low, s_high, s0)
+    P = torch.exp(s)
+    rv, rl, ok_rho, _ = branches(P, state['guess'])
+    out['rhov'][sel], out['rhol'][sel] = rv.numpy(), rl.numpy()
+    out['p'][sel], out['mu'][sel] = P.numpy(), eos.mu(rl, t).numpy()
+    out['converged'][sel] = (ok_v & ok_l & ok_p & ok_rho).numpy()
+    return out

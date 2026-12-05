@@ -1,0 +1,14 @@
+# Hydrogen adsorption in IRMOF-1 (MOF-5)
+# Reference: Fu et al. (2015) (no DOI in the original spreadsheet)
+# Columns: as in the original spreadsheet, with units
+# Converted on 2026-12-04 from: H2-MOF-isotherm-Fu2015.xls (sheet IRMOF-1)
+Pressure (bar),Absolute adsorption (cm^3 STP/cm^3)
+42.3729,47.7987
+85.1695,89.3082
+131.3559,130.3983
+179.661,166.457
+231.7797,202.5157
+286.0169,236.8973
+344.9153,269.1824
+407.2034,300.2096
+474.1525,329.1405

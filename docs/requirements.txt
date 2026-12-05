@@ -1,0 +1,9 @@
+# Packages needed to build the documentation (torch is not needed: it is mocked when absent)
+sphinx>=8
+furo
+myst-nb>=1.1
+sphinx-copybutton
+numpy
+scipy
+pandas
+matplotlib

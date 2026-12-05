@@ -1,26 +1,17 @@
-"""
-Optimization algorithms for equilibrium and minimization problems.
+"""Solvers of the Euler-Lagrange equation and minimizers of the grand potential.
 
-The optimizers operate on a system object that must provide:
+The optimizers act on a system object (:class:`pydftlj.dft.DFT` or :class:`pydftlj.radial.RadialDFT`) that provides
 
-    system.state
-    system.allowed
-    system.compute_force()
-    system.compute_energy()
-    system.apply_update()
+- ``state``: the variables updated in place (``ln rho``);
+- ``allowed``: boolean mask of the variables that may change;
+- ``compute_force()``: the residual, which points towards decreasing energy;
+- ``compute_energy()``: the energy, used only for logging (it is evaluated at the logged iterations and at the last one);
+- ``apply_update()``: recompute the system after ``state`` changed;
+- optionally ``Ngrideff``: the number of active variables used in the normalization of the error.
 
-The system may optionally provide:
-
-    system.Ngrideff
-
-Available optimizers:
-
-    Picard
-    Anderson
-    FIRE
-    ABC-FIRE
-
-New algorithms can be added by subclassing Optimizer.
+Available optimizers, created by name with :meth:`Optimizer.create`: ``'picard'`` (:class:`Picard`),
+``'anderson'`` (:class:`Anderson`) and ``'fire'`` (:class:`FIRE`, also ABC-FIRE with ``mode='abc-fire'``). New
+algorithms are added by subclassing :class:`Optimizer` with ``optimizer_name='name'``.
 """
 
 from __future__ import annotations
@@ -37,29 +28,43 @@ import torch
 # Base Optimizer
 # ================================================================
 class Optimizer(ABC):
-    """
-    Abstract base class for equilibrium and minimization algorithms.
+    """Abstract base class of the equilibrium and minimization algorithms.
 
     Parameters
     ----------
-    system
-        Object containing the state and the functions required by
-        the optimizer.
-
-    atol
+    system : object
+        System with ``state``, ``allowed``, ``compute_force()``, ``compute_energy()`` and ``apply_update()``.
+    atol : float, default 1e-5
         Absolute tolerance used to scale the residual.
-
-    rtol
+    rtol : float, default 1e-3
         Relative tolerance used to scale the residual.
+    max_iter : int, default 9999
+        Maximum number of iterations.
+    output_log : bool, default False
+        Write the log of every iteration to a file.
+    log_filename : str or pathlib.Path, default 'optimizer.log'
+        Path of the log file.
 
-    max_iter
-        Maximum number of optimization iterations.
+    Attributes
+    ----------
+    converged : bool
+        Whether the last run converged.
+    Niter : int
+        Number of iterations of the last run.
+    error : float
+        Final error of the last run (see :meth:`compute_error`).
+    stop_reason : str or None
+        Why the last run stopped.
+    energy_log : list of float
+        Energy at each iteration. The energy is not needed by the algorithms and is evaluated only at the iterations that
+        are logged (terminal or file) and at the last one; the other entries are ``nan``.
+    error_log : list of float
+        Error at each iteration.
 
-    output_log
-        If True, write the complete optimization log to a file.
-
-    log_filename
-        Name or path of the optimization log file.
+    Raises
+    ------
+    ValueError
+        If both tolerances are not positive, or ``max_iter < 1``.
     """
 
     _registry: dict[str, type["Optimizer"]] = {}
@@ -108,21 +113,36 @@ class Optimizer(ABC):
 
         self._log_file: TextIO | None = None
 
+        # residual at the current state, computed once per iteration by run() and reused by step()
+        self._force_cache: torch.Tensor | None = None
+
+        # residual at the new state, when step() already computed it (Anderson safeguard); run() then uses it
+        self._step_force: torch.Tensor | None = None
+
+        # set by step() to stop the run as not converged (reason given in stop_reason)
+        self._stop_request: str | None = None
+
     # ============================================================
     # Optimizer registry and factory
     # ============================================================
     @classmethod
     def register(cls, name: str, optimizer_class: type["Optimizer"]) -> None:
-        """
-        Manually register an optimizer class.
+        """Register an optimizer class under a name.
+
+        Subclasses defined with ``optimizer_name='name'`` are registered automatically; this method is for classes defined
+        otherwise.
 
         Parameters
         ----------
-        name
-            Name used by Optimizer.create().
+        name : str
+            Name used by :meth:`create` (case insensitive).
+        optimizer_class : type
+            Class derived from :class:`Optimizer`.
 
-        optimizer_class
-            Class derived from Optimizer.
+        Raises
+        ------
+        TypeError
+            If ``optimizer_class`` does not derive from :class:`Optimizer`.
         """
 
         if not issubclass(optimizer_class, Optimizer):
@@ -140,17 +160,31 @@ class Optimizer(ABC):
         system,
         **kwargs: Any,
     ) -> "Optimizer":
-        """
-        Create an optimizer from its registered name.
+        """Create an optimizer from its registered name.
+
+        Parameters
+        ----------
+        name : str
+            ``'picard'``, ``'anderson'``, ``'fire'`` or the name of a registered subclass (case insensitive).
+        system : object
+            System to optimize.
+        **kwargs
+            Parameters of the optimizer and of :class:`Optimizer`.
+
+        Returns
+        -------
+        Optimizer
+            Instance of the registered class.
+
+        Raises
+        ------
+        ValueError
+            For an unknown name.
 
         Examples
         --------
-        optimizer = Optimizer.create(
-            "anderson",
-            system,
-            alpha=0.1,
-            history_size=8,
-        )
+        >>> opt = Optimizer.create('anderson', dft, alpha=0.1, history_size=5, atol=1e-8, rtol=1e-6)
+        >>> error, niter = opt.run()
         """
 
         optimizer_name = name.lower()
@@ -181,11 +215,17 @@ class Optimizer(ABC):
         self,
         **kwargs: Any,
     ) -> None:
-        """
-        Change existing optimizer parameters.
+        """Change existing parameters of the optimizer.
 
-        Unknown parameter names raise an exception. This prevents
-        spelling errors from silently creating new attributes.
+        Parameters
+        ----------
+        **kwargs
+            New values of existing attributes, e.g. ``alpha=0.05``.
+
+        Raises
+        ------
+        AttributeError
+            For an unknown parameter name, so that a misspelled name does not silently create a new attribute.
         """
 
         unknown_parameters = [
@@ -262,20 +302,21 @@ class Optimizer(ABC):
         self,
         force: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """
-        Compute the scaled root-mean-square residual.
+        """Scaled root-mean-square residual.
 
-        Each residual component is scaled according to
+        Each component of the residual on the active variables is scaled by ``atol + rtol*abs(state_i)``, and the error is
+        the Euclidean norm of the scaled residual divided by the square root of the number of active variables
+        (``system.Ngrideff`` when available). There is no volume weight. The run converges when the error is below 1.
 
-            scale_i = atol + rtol * abs(state_i)
+        Parameters
+        ----------
+        force : torch.Tensor, optional
+            Residual; by default ``system.compute_force()``.
 
-        and the total error is
-
-            error = ||force / scale|| / sqrt(N)
-
-        The convergence criterion is
-
-            error < 1.
+        Returns
+        -------
+        torch.Tensor
+            The error, a scalar.
         """
 
         if force is None:
@@ -443,9 +484,17 @@ class Optimizer(ABC):
     # ============================================================
     @abstractmethod
     def step(self) -> None:
+        """Perform one iteration (implemented by each algorithm)."""
+
+    def _system_force(self) -> torch.Tensor:
+        """Residual ``system.compute_force()`` at the current state.
+
+        Inside :meth:`run` the residual computed for the error of the previous iteration is reused, since the state has not
+        changed since then; outside :meth:`run` it is always recomputed.
         """
-        Perform one optimization iteration.
-        """
+        if self._force_cache is None:
+            return self.system.compute_force()
+        return self._force_cache
 
     def _reset_method(self,) -> None:
         """
@@ -455,10 +504,9 @@ class Optimizer(ABC):
         """
 
     def reset(self) -> None:
-        """
-        Reset counters, logs and method-specific variables.
+        """Reset the counters, logs and method-specific variables (e.g. the Anderson history).
 
-        The state stored in system.state is not modified.
+        ``system.state`` is not modified.
         """
 
         self.error = float("inf")
@@ -472,27 +520,27 @@ class Optimizer(ABC):
         self._reset_method()
 
     def run(self,*,logoutput: bool = False,log_interval: int = 50) -> tuple[float, int]:
-        """
-        Run the optimizer until convergence or max_iter.
+        """Iterate until convergence or ``max_iter``.
 
         Parameters
         ----------
-        logoutput
-            If True, print optimization information to the terminal.
-
-        log_interval
-            Number of iterations between terminal messages.
-
-            When output_log=True, every iteration is written to
-            optimizer.log, independently of log_interval.
+        logoutput : bool, default False
+            Print the progress to the terminal.
+        log_interval : int, default 50
+            Iterations between terminal messages. With ``output_log=True`` every iteration is written to the log file,
+            whatever this interval.
 
         Returns
         -------
-        error
-            Final normalized residual.
+        error : float
+            Final error.
+        Niter : int
+            Number of iterations.
 
-        Niter
-            Number of completed iterations.
+        Raises
+        ------
+        ValueError
+            If ``log_interval < 1``.
         """
 
         if log_interval < 1:
@@ -511,69 +559,75 @@ class Optimizer(ABC):
         try:
             self._write_log_header(terminal=logoutput)
 
+            self._force_cache = None
+            self._step_force = None
+            self._stop_request = None
+
             for iteration in range(1,self.max_iter + 1):
                 self.step()
 
-                energy = self.system.compute_energy()
-
-                force = self.system.compute_force()
+                # residual at the new state: used for the error and, at the next iteration, by step(); computed here
+                # unless step() already did
+                if self._step_force is not None:
+                    force = self._step_force
+                    self._step_force = None
+                else:
+                    force = self.system.compute_force()
+                self._force_cache = force
 
                 error_tensor = self.compute_error(force)
 
-                energy_value = self._to_float(energy)
-
-                error_value = self._to_float(error_tensor)  
+                error_value = self._to_float(error_tensor)
 
                 self.Niter = iteration
                 self.error = error_value
 
-                self.energy_log.append(energy_value)
-
                 self.error_log.append(error_value)
 
-                status = (
-                    f"{iteration:8d} | "
-                    f"{energy_value:18.10e} | "
-                    f"{error_value:14.6e}"
-                    f"{self._status_string()}"
+                finite_error = math.isfinite(error_value)
+
+                last_iteration = (
+                    not finite_error
+                    or error_value < 1.0
+                    or iteration == self.max_iter
                 )
 
                 print_iteration = (
                     logoutput
                     and (
                         iteration <= 5
-                        or iteration
-                        % log_interval == 0
-                        or error_value < 1.0
-                        or not math.isfinite(
-                            error_value
-                        )
-                        or not math.isfinite(
-                            energy_value
-                        )
-                        or iteration
-                        == self.max_iter
+                        or iteration % log_interval == 0
+                        or last_iteration
                     )
                 )
 
-                # Every iteration is written to the file when
-                # output_log=True.
-                self._write_message(
-                    status,
-                    terminal=print_iteration,
-                )
+                # The energy is only logged: it is evaluated at the iterations written to the terminal or to the file
+                # (every iteration with output_log=True) and at the last one.
+                if print_iteration or self._log_file is not None or last_iteration:
+                    energy_value = self._to_float(self.system.compute_energy())
+                else:
+                    energy_value = float("nan")
 
-                finite_error = math.isfinite(
-                    error_value
-                )
+                self.energy_log.append(energy_value)
 
-                finite_energy = math.isfinite(
-                    energy_value
-                )
+                if print_iteration or self._log_file is not None:
+                    status = (
+                        f"{iteration:8d} | "
+                        f"{energy_value:18.10e} | "
+                        f"{error_value:14.6e}"
+                        f"{self._status_string()}"
+                    )
+
+                    # Every iteration is written to the file when
+                    # output_log=True.
+                    self._write_message(
+                        status,
+                        terminal=print_iteration,
+                    )
 
                 if (
                     not finite_error
-                    or not finite_energy
+                    or (last_iteration and not math.isfinite(energy_value))
                 ):
                     self.stop_reason = (
                         "Non-finite energy or residual"
@@ -611,6 +665,14 @@ class Optimizer(ABC):
                         terminal=logoutput,
                     )
 
+                    break
+
+                if self._stop_request is not None:
+                    self.stop_reason = self._stop_request
+                    self._write_message(
+                        f"Optimization stopped at iteration {iteration}: {self._stop_request}.",
+                        terminal=logoutput,
+                    )
                     break
 
             else:
@@ -692,6 +754,9 @@ class Optimizer(ABC):
             raise
 
         finally:
+            self._force_cache = None
+            self._step_force = None
+            self._stop_request = None
             self._close_log()
 
         return self.error, self.Niter
@@ -704,16 +769,19 @@ class Picard(
     Optimizer,
     optimizer_name="picard",
 ):
-    """
-    Picard fixed-point iteration.
+    """Picard (simple mixing) fixed-point iteration.
 
-    The update is
+    The update is ``state <- state + alpha*force(state)``, with the value of ``system.compute_force()`` taken as the
+    fixed-point residual.
 
-        state_{k+1}
-            = state_k + alpha * force(state_k)
-
-    The value returned by system.compute_force() is interpreted as
-    the fixed-point residual.
+    Parameters
+    ----------
+    system : object
+        System to optimize.
+    alpha : float, default 0.15
+        Mixing parameter.
+    **kwargs
+        Parameters of :class:`Optimizer`.
     """
 
     def __init__(
@@ -738,7 +806,7 @@ class Picard(
     def step(
         self,
     ) -> None:
-        force = self.system.compute_force()
+        force = self._system_force()
 
         active_force = force[
             self.system.allowed
@@ -766,34 +834,49 @@ class Picard(
 # Anderson Optimizer
 # ================================================================
 class Anderson(Optimizer,optimizer_name="anderson"):
-    """
-    Anderson acceleration for fixed-point iterations.
+    """Anderson acceleration of the Picard iteration.
 
-    The unaccelerated Picard iteration is assumed to be
+    The previous states and residuals are combined to build a corrected update of the Picard step
+    ``state <- state + alpha*force(state)``. The mixing coefficients solve a regularized least-squares problem through its
+    ``m x m`` normal equations, with dot products accumulated in double precision, so the memory cost is the history
+    itself. The history keeps the differences of states and residuals and the Gram matrix of the residual differences,
+    which is updated incrementally: each iteration computes ``2m`` dot products instead of ``m(m+3)/2``.
 
-        state_{k+1}
-            = state_k + alpha * force(state_k)
-
-    Anderson acceleration uses previous states and residuals to
-    construct a corrected update.
+    The extrapolation is not bounded by ``alpha`` and, far from convergence, can propose a state where the residual is not
+    finite (in the DFT, a weighted density ``n3 >= 1``) or is orders of magnitude larger than the current one, from where
+    the iteration does not recover. Each step is therefore checked: when the residual at the proposed state is not finite,
+    or its root mean square exceeds ``max_growth`` times the current one, the step is undone, the history is cleared and a
+    Picard step is taken instead, halved until it passes the same check (at most ``max_backtracks`` halvings; the last one
+    is kept otherwise). The residual at the accepted state is passed to :meth:`run`, so a step costs one evaluation of the
+    residual, as without the check. The number of rejected steps is kept in ``rejected_steps``. After ``max_rejections``
+    consecutive rejected steps the run stops as not converged: ``alpha`` is then too large for the system, and the halved
+    Picard steps without acceleration would only delay the failure (callers such as ``DFT.calculate_isotherm`` then retry
+    with a smaller ``alpha``).
 
     Parameters
     ----------
-    alpha
+    system : object
+        System to optimize.
+    alpha : float, default 0.15
         Picard mixing parameter.
-
-    history_size
-        Maximum number of Anderson difference vectors.
-
-    regularization
-        Relative regularization added to the normal matrix.
-
-    start_iteration
-        Number of completed Picard iterations before Anderson
-        acceleration is activated.
+    history_size : int, default 6
+        Maximum number of difference vectors kept.
+    regularization : float, default 1e-8
+        Tikhonov regularization, relative to the mean square of the residual differences.
+    start_iteration : int, default 1
+        Number of Picard iterations before the acceleration starts.
+    max_growth : float, default 1e6
+        Largest accepted ratio between the root mean square residuals at the proposed and at the current state;
+        ``float('inf')`` rejects only non-finite residuals.
+    max_backtracks : int, default 20
+        Maximum number of halvings of the Picard step after a rejected step.
+    max_rejections : int, default 5
+        Number of consecutive rejected steps after which the run stops as not converged.
+    **kwargs
+        Parameters of :class:`Optimizer`.
     """
 
-    def __init__(self,system,*,alpha: float = 0.15, history_size: int = 6, regularization: float = 1.0e-8, start_iteration: int = 1,**kwargs: Any,) -> None:
+    def __init__(self,system,*,alpha: float = 0.15, history_size: int = 6, regularization: float = 1.0e-8, start_iteration: int = 1, max_growth: float = 1.0e6, max_backtracks: int = 20, max_rejections: int = 5, **kwargs: Any,) -> None:
         super().__init__(system,**kwargs)
 
         if alpha <= 0.0:
@@ -815,13 +898,86 @@ class Anderson(Optimizer,optimizer_name="anderson"):
 
         self.start_iteration = int(start_iteration)
 
+        if max_growth <= 1.0:
+            raise ValueError("max_growth must be larger than 1.")
+        self.max_growth = float(max_growth)
+        if max_backtracks < 0:
+            raise ValueError("max_backtracks must be non-negative.")
+        self.max_backtracks = int(max_backtracks)
+        if max_rejections < 1:
+            raise ValueError("max_rejections must be at least 1.")
+        self.max_rejections = int(max_rejections)
+        self.rejected_steps = 0
+        self._consecutive_rejections = 0
+
+        # incremental history used by step(): last state and residual, their differences, and the Gram matrix
+        # G_ij = delta_force_i . delta_force_j (double precision, on the CPU)
+        self._x_last: torch.Tensor | None = None
+        self._force_last: torch.Tensor | None = None
+        self._delta_x: list[torch.Tensor] = []
+        self._delta_force: list[torch.Tensor] = []
+        self._gram = torch.empty((0, 0), dtype=torch.float64)
+
+        # full history, used only by the reference implementation _compute_anderson_increment (tests)
         self._x_history: list[torch.Tensor] = []
 
         self._force_history: list[torch.Tensor] = []
 
     def _reset_method(self) -> None: 
+        self.rejected_steps = 0
+        self._consecutive_rejections = 0
+        self._x_last = None
+        self._force_last = None
+        self._delta_x.clear()
+        self._delta_force.clear()
+        self._gram = torch.empty((0, 0), dtype=torch.float64)
         self._x_history.clear()
         self._force_history.clear()
+
+    def _update_history(self, state: torch.Tensor, force: torch.Tensor) -> None:
+        """Add a state and its residual to the incremental history.
+
+        The new differences ``state - x_last`` and ``force - force_last`` are appended (the oldest pair is dropped beyond
+        ``history_size``), and only the new row of the Gram matrix is computed. The entries are the same dot products, in
+        the same order, as in :meth:`_compute_anderson_increment`, so both give the same increment.
+        """
+        if self._x_last is not None:
+            delta_x = state - self._x_last
+            delta_force = force - self._force_last
+            if len(self._delta_force) == self.history_size:
+                self._delta_x.pop(0)
+                self._delta_force.pop(0)
+                self._gram = self._gram[1:, 1:]
+            row = [torch.sum(previous * delta_force, dtype=torch.float64) for previous in self._delta_force]
+            row.append(torch.sum(delta_force * delta_force, dtype=torch.float64))
+            row = torch.stack(row).cpu()         # one device synchronization
+            m = row.numel()
+            gram = torch.empty((m, m), dtype=torch.float64)
+            gram[:m - 1, :m - 1] = self._gram
+            gram[m - 1, :] = row
+            gram[:, m - 1] = row
+            self._gram = gram
+            self._delta_x.append(delta_x)
+            self._delta_force.append(delta_force)
+        self._x_last = state.detach().clone()
+        self._force_last = force.detach().clone()
+
+    def _incremental_anderson_increment(self, force: torch.Tensor) -> torch.Tensor:
+        """Anderson increment from the incremental history (same problem as :meth:`_compute_anderson_increment`)."""
+        m = len(self._delta_force)
+        rhs = torch.stack([torch.sum(delta * force, dtype=torch.float64) for delta in self._delta_force]).cpu()
+
+        matrix_scale = torch.trace(self._gram) / (m * force.numel())
+        matrix_scale = torch.clamp(matrix_scale, min=torch.finfo(force.dtype).eps)
+        lambda_value = self.regularization * matrix_scale
+        identity = torch.eye(m, dtype=torch.float64)
+        coefficients = torch.linalg.lstsq(self._gram + lambda_value * identity, rhs.unsqueeze(1)).solution[:, 0]
+
+        increment = self.alpha * force
+        for index in range(m):
+            c = coefficients[index].item()
+            increment = increment - c * (self._delta_x[index] + self.alpha * self._delta_force[index])
+        return increment
 
     def _append_history(self, state: torch.Tensor, force: torch.Tensor) -> None:
         """
@@ -841,90 +997,79 @@ class Anderson(Optimizer,optimizer_name="anderson"):
 
     def _compute_anderson_increment(self, force: torch.Tensor) -> torch.Tensor:
         """
-        Compute the Anderson correction using a regularized
-        least-squares problem.
+        Compute the Anderson correction from the regularized
+        least-squares problem
 
-        This implementation avoids explicitly forming the normal
-        equations delta_force.T @ delta_force.
+            min_c || delta_force @ c - force ||^2 + lambda ||c||^2 ,
+
+        with lambda = regularization * mean(delta_force**2).
+
+        The problem is solved through its m x m normal equations
+
+            (G + lambda I) c = b ,   G = delta_force.T @ delta_force ,
+                                     b = delta_force.T @ force ,
+
+        where m is the number of differences in the history. Only the
+        m (m + 1) dot products need the full vectors, so no N x m matrix
+        is stacked and no workspace of the size of the grid is allocated
+        (torch.linalg.lstsq on the tall N x m matrix needed about 1.7 GB
+        on the GPU for 120^3 points in double precision). The dot
+        products are accumulated in double precision and the small system
+        is solved in double precision on the CPU.
+
+        The previous implementation (QR-based lstsq of the augmented
+        N x m system) is kept in optimizer_old.py.
+
+        This method recomputes all differences and dot products from the
+        full history in _x_history and _force_history; step() uses the
+        incremental version (_update_history and
+        _incremental_anderson_increment), which gives the same increment.
+        It is kept as the reference implementation for the tests.
         """
 
         number_of_differences = len(self._x_history) - 1
 
-        delta_state = torch.stack(
-            [
-                self._x_history[index + 1]
-                - self._x_history[index]
-                for index in range(
-                    number_of_differences
-                )
-            ],
-            dim=1,
-        )
+        delta_force = [
+            self._force_history[index + 1] - self._force_history[index]
+            for index in range(number_of_differences)
+        ]
 
-        delta_force = torch.stack(
-            [
-                self._force_history[index + 1]
-                - self._force_history[index]
-                for index in range(
-                    number_of_differences
-                )
-            ],
-            dim=1,
-        )
+        gram = torch.empty((number_of_differences, number_of_differences), dtype=torch.float64)
+        rhs = torch.empty(number_of_differences, dtype=torch.float64)
 
-        identity = torch.eye(number_of_differences, dtype=force.dtype, device=force.device)
+        for i in range(number_of_differences):
+            rhs[i] = torch.sum(delta_force[i] * force, dtype=torch.float64).item()
+            for j in range(i, number_of_differences):
+                value = torch.sum(delta_force[i] * delta_force[j], dtype=torch.float64).item()
+                gram[i, j] = value
+                gram[j, i] = value
 
         # Scale the regularization according to the magnitude
-        # of the residual-difference matrix.
-        matrix_scale = torch.mean(delta_force.square())
+        # of the residual-difference matrix (mean of its squared entries).
+        matrix_scale = torch.trace(gram) / (number_of_differences * force.numel())
 
         matrix_scale = torch.clamp(matrix_scale, min=torch.finfo(force.dtype).eps)
 
         lambda_value = self.regularization * matrix_scale
 
-        regularization_matrix = torch.sqrt(lambda_value) * identity
+        identity = torch.eye(number_of_differences, dtype=torch.float64)
 
-        augmented_matrix = torch.cat(
-            [
-                delta_force,
-                regularization_matrix,
-            ],
-            dim=0,
-        )
+        # lstsq on the small system also covers a singular matrix (regularization = 0)
+        coefficients = torch.linalg.lstsq(gram + lambda_value * identity, rhs.unsqueeze(1)).solution[:, 0]
 
-        augmented_rhs = torch.cat(
-            [
-                force,
-                torch.zeros(
-                    number_of_differences,
-                    dtype=force.dtype,
-                    device=force.device,
-                ),
-            ],
-            dim=0,
-        )
+        increment = self.alpha * force
 
-        coefficients = torch.linalg.lstsq(
-            augmented_matrix,
-            augmented_rhs.unsqueeze(1),
-        ).solution[:, 0]
-
-        increment = (
-            self.alpha * force
-            - (
-                delta_state
-                + self.alpha * delta_force
-            )
-            @ coefficients
-        )
+        for index in range(number_of_differences):
+            c = coefficients[index].item()
+            delta_state = self._x_history[index + 1] - self._x_history[index]
+            increment = increment - c * (delta_state + self.alpha * delta_force[index])
 
         return increment
 
     def step(self) -> None:
         active_state = self._get_active_state().detach().clone()
 
-        energy = self.system.compute_energy()
-        force = self.system.compute_force()
+        force = self._system_force()
 
         active_force = force[self.system.allowed].detach().clone()
 
@@ -933,31 +1078,61 @@ class Anderson(Optimizer,optimizer_name="anderson"):
         state_flat = active_state.reshape(-1)
         force_flat = active_force.reshape(-1)
 
-        self._append_history(state_flat, force_flat)
+        self._update_history(state_flat, force_flat)
 
         # Check if we have enough history to perform Anderson acceleration. If not, fall back to Picard iteration.
-        if (len(self._x_history) >= 2 and self.Niter >= self.start_iteration):
-            increment_flat = self._compute_anderson_increment(force_flat)
+        if (len(self._delta_force) >= 1 and self.Niter >= self.start_iteration):
+            increment_flat = self._incremental_anderson_increment(force_flat)
 
         else:
             increment_flat = self.alpha * force_flat
 
-        updated_state = (state_flat + increment_flat).reshape(original_shape)
+        # largest accepted norm of the residual at the new state (active points); max_growth = inf checks only finiteness
+        limit = self.max_growth*float(torch.linalg.vector_norm(force_flat, dtype=torch.float64))
 
-        self._set_active_state(updated_state)
+        def acceptable(new_force: torch.Tensor) -> bool:
+            norm = float(torch.linalg.vector_norm(new_force[self.system.allowed], dtype=torch.float64))
+            return math.isfinite(norm) and (math.isinf(self.max_growth) or norm <= limit)
 
+        new_force = self._try_update(state_flat, increment_flat, original_shape)
+        if not acceptable(new_force):
+            # rejected: back to the current state, history restarted from it, and Picard steps halved until accepted
+            self.rejected_steps += 1
+            self._consecutive_rejections += 1
+            if self._consecutive_rejections >= self.max_rejections:
+                self._stop_request = f"{self._consecutive_rejections} consecutive rejected steps (alpha too large)"
+            self._clear_history(state_flat, force_flat)
+            step = self.alpha
+            for _ in range(self.max_backtracks + 1):
+                new_force = self._try_update(state_flat, step*force_flat, original_shape)
+                if acceptable(new_force):
+                    break
+                step *= 0.5
+        else:
+            self._consecutive_rejections = 0
+        self._step_force = new_force
+
+    def _try_update(self, state_flat: torch.Tensor, increment_flat: torch.Tensor, shape: torch.Size) -> torch.Tensor:
+        """Set the active state to ``state + increment`` and return the residual there."""
+        self._set_active_state((state_flat + increment_flat).reshape(shape))
         self.system.apply_update()
+        return self.system.compute_force()
 
-        # # store the current state if the energy is lower than the previous state
-        # if self.system.compute_energy() < energy:
-        #     self.system.best_state = self.system.state.detach().clone()
+    def _clear_history(self, state_flat: torch.Tensor, force_flat: torch.Tensor) -> None:
+        """Drop the differences of the history, keeping the current state and residual as its starting point."""
+        self._delta_x.clear()
+        self._delta_force.clear()
+        self._gram = torch.empty((0, 0), dtype=torch.float64)
+        self._x_last = state_flat.detach().clone()
+        self._force_last = force_flat.detach().clone()
 
     def _status_string(self) -> str:
-        number_of_differences = max(0,len(self._x_history) - 1)
+        number_of_differences = len(self._delta_force)
 
         return (
             f" | alpha={self.alpha:.6e}"
             f" | history={number_of_differences:d}"
+            f" | rejected={self.rejected_steps:d}"
         )
 
 
@@ -968,44 +1143,36 @@ class FIRE(
     Optimizer,
     optimizer_name="fire",
 ):
-    """
-    Fast Inertial Relaxation Engine.
+    """Fast Inertial Relaxation Engine (FIRE) and its ABC-FIRE variant.
 
-    The value returned by system.compute_force() must point in the
-    direction of decreasing energy.
+    Damped dynamics of the state driven by ``system.compute_force()``, which must point towards decreasing energy.
 
     Parameters
     ----------
-    mode
-        Either "fire" or "abc-fire".
-
-    alpha
-        Initial FIRE mixing parameter.
-
-    dt
-        Initial integration timestep.
-
-    dt_max
-        Maximum allowed timestep. If None, dt_max = 10 * dt.
-
-    dt_min
-        Minimum allowed timestep. If None, dt_min = 0.02 * dt.
-
-    Ndelay
-        Number of positive-power iterations required before
-        increasing the timestep.
-
-    Nnegmax
-        Maximum number of consecutive negative-power iterations.
-
-    finc
-        Timestep increase factor.
-
-    fdec
-        Timestep decrease factor.
-
-    fa
-        Alpha decrease factor.
+    system : object
+        System to optimize.
+    mode : {'fire', 'abc-fire'}, default 'fire'
+        Algorithm.
+    alpha : float, default 0.15
+        Initial mixing parameter of the velocity.
+    dt : float, default 0.02
+        Initial time step.
+    dt_max : float, optional
+        Largest time step (default ``10*dt``).
+    dt_min : float, optional
+        Smallest time step (default ``0.02*dt``).
+    Ndelay : int, default 5
+        Iterations with positive power before the time step can grow.
+    Nnegmax : int, default 2000
+        Largest number of consecutive iterations with negative power.
+    finc : float, default 1.1
+        Growth factor of the time step.
+    fdec : float, default 0.5
+        Reduction factor of the time step.
+    fa : float, default 0.99
+        Reduction factor of ``alpha``.
+    **kwargs
+        Parameters of :class:`Optimizer`.
     """
 
     def __init__(
@@ -1137,7 +1304,7 @@ class FIRE(
     def step(
         self,
     ) -> None:
-        force = self.system.compute_force()
+        force = self._system_force()
 
         allowed = self.system.allowed
 

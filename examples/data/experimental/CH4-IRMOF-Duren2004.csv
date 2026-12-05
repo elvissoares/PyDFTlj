@@ -1,0 +1,34 @@
+# Methane adsorption in IRMOF-1 and IRMOF-6
+# Reference: Duren et al. (2004) (no DOI in the original spreadsheet)
+# Columns: material, pressure, excess adsorption and, for IRMOF-1, the excess adsorption from simulation (Sim)
+# Converted on 2026-12-04 from: CH4-MOF-isotherm-Duren2004.xls (sheets IRMOF-1, IRMOF-6)
+Material,Pressure (atm),Excess adsorption (cm^3 STP/cm^3),Sim Excess adsorption (cm^3 STP/cm^3)
+IRMOF-1,1.116,7.96,5.76
+IRMOF-1,1.905,12.25,10.13
+IRMOF-1,3.531,20.23,18.98
+IRMOF-1,5.81,30.04,30.19
+IRMOF-1,7.476,38.22,38.31
+IRMOF-1,9.388,46.67,47.06
+IRMOF-1,10.728,52.36,53.89
+IRMOF-1,13.925,65.79,68.28
+IRMOF-1,16.17,74.58,76.06
+IRMOF-1,18.633,83.61,87.35
+IRMOF-1,21.068,93.43,94.19
+IRMOF-1,24.592,103.75,106.31
+IRMOF-1,27.088,107.17,112.05
+IRMOF-1,29.714,112.86,117.61
+IRMOF-1,39.939,129.03,138.25
+IRMOF-6,0.2,3.25,
+IRMOF-6,1.646,20.75,
+IRMOF-6,3.027,28.4,
+IRMOF-6,5.531,42.91,
+IRMOF-6,6.354,47.42,
+IRMOF-6,7.735,56.26,
+IRMOF-6,11.082,72.95,
+IRMOF-6,14.673,89.51,
+IRMOF-6,17.252,99.41,
+IRMOF-6,17.993,103.9,
+IRMOF-6,20.429,110.44,
+IRMOF-6,28.653,131.27,
+IRMOF-6,31.837,139.94,
+IRMOF-6,34.81,147.32,

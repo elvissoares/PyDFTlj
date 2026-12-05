@@ -1,4 +1,4 @@
-pydftlj.egg-info/*
+*.egg-info/*
 optimizer_logs
 examples/external_potential*.cube
 examples/density_profile_*.cube
@@ -7,3 +7,5 @@ examples/isotherm_results*.dat
 pydftlj/dynamics.py
 **.ipynb_checkpoints
 **__pycache__
+docs/_build
+docs/examples

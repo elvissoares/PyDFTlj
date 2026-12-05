@@ -1,0 +1,17 @@
+# Hydrogen adsorption in IRMOF-1 (MOF-5)
+# Reference: Liu et al. (2009) (no DOI in the original spreadsheet)
+# Columns: as in the original spreadsheet, with units
+# Converted on 2026-12-04 from: H2-MOF-isotherm-Liu2009.xls (sheet IRMOF-1)
+Pressure (bar),Absolute adsorption (%w.t.)
+0.82317,0.02145
+4.74658,0.08593
+9.69756,0.16063
+19.41268,0.3158
+28.89427,0.47096
+38.42256,0.63762
+47.90415,0.75256
+57.10549,0.89623
+66.26013,1.0284
+75.41476,1.14909
+84.28915,1.25828
+93.30366,1.37896
