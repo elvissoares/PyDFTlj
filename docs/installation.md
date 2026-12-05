@@ -35,7 +35,7 @@ The radial solver works in one dimension and runs on the CPU by default (`device
 
 ## Optional packages
 
-- The adsorption examples read crystal structures with [ASE](https://wiki.fysik.dtu.dk/ase/) (`pip install ase`).
+- The adsorption examples read crystal structures with [ASE](https://ase-lib.org/) (`pip install ase`).
 - The data of the examples are CSV files in `examples/data`, read with `pandas.read_csv(path, comment="#")`; the lines starting with `#` describe each file and its source.
 
 ## Running the tests

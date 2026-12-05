@@ -69,6 +69,9 @@ intersphinx_mapping = {
     'torch': ('https://docs.pytorch.org/docs/stable/', None),
 }
 
+# linkcheck: the anchors of the PyTorch pages (e.g. #torch.Tensor) are not found in their HTML, although the pages exist
+linkcheck_anchors_ignore_for_url = [r'https://docs\.pytorch\.org/.*']
+
 # -- HTML output -----------------------------------------------------------------------------------------------------
 html_theme = 'furo'
 html_title = f'PyDFTlj {release}'
