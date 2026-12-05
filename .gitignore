@@ -9,3 +9,4 @@ pydftlj/dynamics.py
 **__pycache__
 docs/_build
 docs/examples
+CLAUDE.md
